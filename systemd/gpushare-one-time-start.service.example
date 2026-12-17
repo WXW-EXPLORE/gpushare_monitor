@@ -1,0 +1,29 @@
+[Unit]
+Description=GPUShare authorized single-success instance start
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+ConditionPathExists=/path/to/gpushare_monitor/state/one-time-start-authorization.json
+
+[Service]
+Type=simple
+User=YOUR_LINUX_USER
+Group=YOUR_LINUX_GROUP
+WorkingDirectory=/path/to/gpushare_monitor
+EnvironmentFile=/path/to/gpushare_monitor/.env
+ExecStart=/usr/bin/python3 /path/to/gpushare_monitor/one_time_start.py --grant /path/to/gpushare_monitor/state/one-time-start-authorization.json --config /path/to/gpushare_monitor/config.json --monitor-state /path/to/gpushare_monitor/state/state.json --env-file /path/to/gpushare_monitor/.env
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/path/to/gpushare_monitor/state
+MemoryMax=128M
+TasksMax=16
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

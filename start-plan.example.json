@@ -1,0 +1,8 @@
+{
+  "instance_id": "IExample001",
+  "machine_id": "MACHExample001",
+  "gpu_model": "4090-48G",
+  "gpu_count": 1,
+  "not_before": "2030-01-01T07:30:00+08:00",
+  "max_total_hourly_price_cny": "3.00"
+}

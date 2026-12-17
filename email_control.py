@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 from urllib.parse import urlencode, quote
 
 TOKEN_TTL_SECONDS = 48 * 3600
@@ -29,6 +30,27 @@ class MailControlError(Exception):
     pass
 
 
+def read_mail_password(environ, key):
+    path = environ.get('MAIL_APP_PASSWORD_ENV')
+    if not path:
+        return environ.get(key, '')
+    try:
+        password = ''
+        with open(path, encoding='utf-8') as stream:
+            for line in stream:
+                name, sep, value = line.strip().removeprefix('export ').partition('=')
+                if sep and name.strip() == 'SMTP_PASS':
+                    values = shlex.split(value, comments=True)
+                    if len(values) != 1 or not values[0]:
+                        raise ValueError('Invalid SMTP_PASS')
+                    password = values[0]
+        if password:
+            return password
+    except (OSError, ValueError):
+        raise RuntimeError('无法读取共享邮件配置中的 SMTP_PASS') from None
+    raise RuntimeError('共享邮件配置缺少 SMTP_PASS')
+
+
 def read_control_config(environ=None):
     env = environ if environ is not None else os.environ
     keys = ('IMAP_HOST', 'IMAP_USER', 'IMAP_PASSWORD',
@@ -36,7 +58,8 @@ def read_control_config(environ=None):
     supplied = [k for k in keys if env.get(k)]
     if not supplied:
         return None
-    missing = [k for k in keys if not env.get(k)]
+    password = read_mail_password(env, 'IMAP_PASSWORD')
+    missing = [k for k in keys if not (password if k == 'IMAP_PASSWORD' else env.get(k))]
     if missing:
         raise MailControlError('邮件控制缺少本地配置：' + ', '.join(missing))
     secret = env['CONTROL_SECRET']
@@ -53,7 +76,7 @@ def read_control_config(environ=None):
     if port < 1 or port > 65535:
         raise MailControlError('IMAP_PORT 不合法')
     return {'host': env['IMAP_HOST'], 'port': port, 'user': receiver,
-            'password': env['IMAP_PASSWORD'], 'sender': sender,
+            'password': password, 'sender': sender,
             'secret': secret.encode('utf-8')}
 
 

@@ -1,0 +1,19 @@
+{
+  "target": {
+    "match_mode": "gpu_model",
+    "gpu_model": "4090-48G",
+    "gpu_count": 1,
+    "console_url": "https://gpushare.com/"
+  },
+  "poll_seconds": 30,
+  "source": {
+    "confirmed_read_only": true,
+    "url": "https://api.gpushare.com/app/api/market/machine/list?models=-1&gpuName=4090-48G&priceOrder=asc&pn=1&ps=10&minGpuNum=1&maxGpuNum=24&vmType=docker&tag=",
+    "method": "GET",
+    "headers": {
+      "Authorization": "env:GPUSHARE_READ_AUTHORIZATION"
+    },
+    "kind": "gpushare_market",
+    "max_pages": 30
+  }
+}

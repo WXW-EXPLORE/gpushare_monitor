@@ -22,6 +22,7 @@ def auth_failure(_source):
 
 
 class HealthTests(unittest.TestCase):
+    @patch.dict('os.environ', GPUSHARE_READ_AUTHORIZATION='Bearer test-only')
     def test_http_401_403_are_authentication_failures_without_server_reason(self):
         for code in (401, 403):
             with self.subTest(code=code), patch('gpushare_monitor.build_opener') as opener:

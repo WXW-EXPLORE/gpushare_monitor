@@ -34,6 +34,206 @@ def response(source, free=1):
     }]}}
 
 
+class InstanceAlertTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = target_configs(config())[0]
+        self.cfg['target']['instance_id'] = 'ITestInstance'
+        self.cfg['source']['headers'] = {'Authorization': 'env:TEST_READ_TOKEN'}
+        self.instance = {
+            'instanceId': 'ITestInstance', 'machineId': self.cfg['target']['machine_id'],
+            'machine': {'gpuName': self.cfg['target']['gpu_model']}, 'deleted': 0,
+            'status': 'stop', 'isPending': 0, 'actionStatus': 'success',
+        }
+        self.payload = {'status': 0, 'data': {'total': 1, 'list': [self.instance]}}
+        fetch = patch('gpushare_monitor.fetch_one_json', return_value=self.payload)
+        self.fetch = fetch.start()
+        self.addCleanup(fetch.stop)
+        self.sent = []
+        self.state = {}
+
+    def scan(self, free=1, now=None):
+        self.state, message = cycle(self.cfg, self.state, probe=lambda s: response(s, free),
+                                    notify=lambda *args: self.sent.append(args), now=now)
+        return message
+
+    def test_recent_shutdown_suppresses_same_card_past_window_and_restart(self):
+        self.instance.update(unit=1, lastStopTime='2026-01-01T16:00:00.000Z')
+        self.scan(0)
+        self.scan(0)
+        self.assertIn('own GPU release', self.scan(now='2026-01-02T00:01:30+08:00'))
+        self.assertEqual(self.state['free_gpus'], 1)
+        self.assertNotIn('last_alert', self.state)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'state.json'
+            save_state(path, self.state)
+            self.state = load_state(path)
+        self.assertIn('own GPU release', self.scan(now='2026-01-02T00:06:00+08:00'))
+        self.assertFalse(self.sent)
+        self.scan(2, now='2026-01-02T00:06:30+08:00')
+        self.scan(2, now='2026-01-02T00:07:00+08:00')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_two_empty_scans_rearm_even_inside_same_shutdown_window(self):
+        self.instance.update(unit=1, lastStopTime='2026-01-01T00:00:00Z')
+        self.scan(now='2026-01-01T00:00:10Z')
+        self.scan(0, now='2026-01-01T00:00:45Z')
+        self.scan(0, now='2026-01-01T00:01:20Z')
+        self.assertFalse(self.sent)
+        self.scan(now='2026-01-01T00:01:55Z')
+        self.scan(now='2026-01-01T00:02:30Z')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_not_listed_and_temporary_probe_failure_do_not_fake_new_supply(self):
+        self.instance.update(unit=1, lastStopTime='2026-01-01T00:00:00Z',
+                             serverTime='2026-01-01T00:00:10Z')
+        def missing(state):
+            return cycle(self.cfg, state, probe=lambda s: {'data': {'list': [], 'total': 0},
+                                                          'status': 0},
+                         notify=lambda *a: self.fail('no stock'))[0]
+        self.scan()
+        self.state = missing(self.state)
+        self.fetch.side_effect = ProbeError('timeout')
+        self.scan()
+        self.fetch.side_effect = None
+        self.scan()
+        self.assertFalse(self.sent)
+        self.state = missing(missing(self.state))
+        self.scan()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_already_free_cards_and_delayed_own_release_are_not_new_supply(self):
+        self.instance.update(unit=1, status='running')
+        self.scan(1)
+        self.instance.update(status='stop', isPending=1)
+        self.scan(1)
+        self.instance.update(isPending=0, lastStopTime='2026-01-01T00:00:00Z')
+        self.scan(1, now='2026-01-01T00:00:05Z')
+        self.scan(2, now='2026-01-01T00:00:40Z')
+        self.assertFalse(self.sent)
+        self.scan(3, now='2026-01-01T00:01:15Z')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_immediate_extra_card_and_old_shutdown_do_not_block_mail(self):
+        self.instance.update(unit=1, lastStopTime='2026-01-01T00:00:00Z')
+        self.scan(2, now='2026-01-01T00:00:40Z')
+        self.assertEqual(len(self.sent), 1)
+        self.state = {}
+        self.scan(1, now='2026-01-01T00:03:01Z')
+        self.assertEqual(len(self.sent), 2)
+
+    def test_later_stock_drop_lowers_the_suppression_threshold(self):
+        self.instance.update(unit=1, status='running')
+        self.scan(1)
+        self.instance.update(status='stop', lastStopTime='2026-01-01T00:00:00Z')
+        self.scan(2, now='2026-01-01T00:00:15Z')
+        self.scan(1, now='2026-01-01T00:06:15Z')
+        self.assertFalse(self.sent)
+        self.scan(2, now='2026-01-01T00:06:50Z')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_invalid_release_metadata_does_not_send_or_expose_response(self):
+        self.instance.update(lastStopTime='2026-01-01T00:00:00Z', unit=0)
+        self.scan(now='2026-01-01T00:00:15Z')
+        self.assertEqual(self.state['last_status'], 'unknown')
+        self.instance.update(lastStopTime='private-server-detail', unit=1)
+        self.assertNotIn('private-server-detail', self.scan())
+        self.assertEqual(self.state['last_status'], 'unknown')
+        self.assertFalse(self.sent)
+
+    def test_relisting_while_running_suppressed_then_shutdown_alerts_once(self):
+        validate(self.cfg)
+        self.scan(0)
+        self.scan(0)
+        self.fetch.assert_not_called()
+        self.instance['status'] = 'running'
+        self.assertIn('suppressed', self.scan())
+        self.fetch.assert_called_once_with({
+            'url': 'https://api.gpushare.com/app/api/instance/list?pn=1&ps=10&keyword=ITestInstance',
+            'method': 'GET', 'headers': self.cfg['source']['headers'],
+        })
+        self.assertEqual(self.state['free_gpus'], 1)
+        self.assertEqual(self.state['instance_status'], 'running')
+        self.scan(0)
+        self.scan(0)
+        self.scan()
+        self.instance.update(status='stop', isPending=1)
+        self.scan()
+        self.assertEqual(self.sent, [])
+        self.instance['isPending'] = 0
+        self.scan()
+        self.scan()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_enabling_filter_preserves_alert_until_observed_running(self):
+        unbound = config()
+        self.state, _ = cycle(unbound, {}, probe=response, notify=lambda *a: self.sent.append(a))
+        self.fetch.assert_not_called()
+        self.scan()
+        self.instance['status'] = 'running'
+        self.scan()
+        self.scan()
+        self.assertEqual(len(self.sent), 1)
+        self.instance['status'] = 'stop'
+        self.scan()
+        self.scan()
+        self.assertEqual(len(self.sent), 2)
+
+    def test_pending_and_ambiguous_instances_never_send(self):
+        for change in [dict(isPending=1), dict(status='starting'), dict(status='stopping'),
+                       dict(actionStatus='pending')]:
+            with self.subTest(change=change):
+                self.payload['data']['list'] = [dict(self.instance, **change)]
+                self.assertIn('suppressed', self.scan())
+                self.assertEqual(self.state['errors'], 0)
+        for rows in ([], [self.instance, self.instance], [dict(self.instance, deleted=1)],
+                     [dict(self.instance, instanceId='IOther')], [dict(self.instance, machine={})],
+                     [dict(self.instance, machineId='other')], [dict(self.instance, isPending=None)],
+                     [dict(self.instance, status='unknown')], [dict(self.instance, actionStatus=None)]):
+            with self.subTest(rows=rows):
+                self.payload['data'] = {'list': rows, 'total': len(rows)}
+                self.scan()
+                self.assertEqual(self.state['last_status'], 'unknown')
+                self.assertNotIn('instance_status', self.state)
+        self.payload['data'] = {'list': [self.instance], 'total': 2}
+        self.scan()
+        self.assertEqual(self.state['last_status'], 'unknown')
+        self.assertEqual(self.sent, [])
+
+    def test_instance_auth_failure_only_sends_health_alert_then_retries(self):
+        self.payload.update(status=20013, message='private-server-detail')
+        for now in (100000, 100001):
+            self.assertNotIn('private-server-detail', self.scan())
+            self.assertEqual(self.state['last_status'], 'auth_failed')
+            health_mail_if_needed(self.state, notify=lambda *a: self.sent.append(a), now=now)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('Token', self.sent[0][0])
+        self.payload['status'] = 0
+        self.scan()
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('4090-48G', self.sent[-1][0])
+
+    def test_pause_and_other_targets_are_independent(self):
+        cfg = config()
+        cfg['target'] = self.cfg['target']
+        self.instance['status'] = 'running'
+        notify = lambda *args: self.sent.append(args)
+        cycle_many(cfg, {'paused': True}, probe=response, notify=notify)
+        self.fetch.assert_not_called()
+        cycle_many(cfg, {}, probe=response, notify=notify)
+        self.fetch.assert_called_once()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('A6000-48G', self.sent[0][0])
+
+    def test_instance_requires_machine_mode_and_valid_id(self):
+        for value in (None, 1, '', 'I123&other=1', 'MACH123'):
+            self.cfg['target']['instance_id'] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate(self.cfg)
+        self.cfg['target'].update(instance_id='ITestInstance', match_mode='gpu_model')
+        with self.assertRaises(ValueError):
+            validate(self.cfg)
+
+
 class MultiTargetTests(unittest.TestCase):
     def test_expansion_preserves_primary_query_and_uses_matching_gpu_filter(self):
         cfg = config()

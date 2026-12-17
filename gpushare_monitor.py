@@ -19,13 +19,16 @@ import ssl
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from email_control import MailControlError, read_control_config, scan_mail_controls, control_section
+from email_control import read_control_config, read_mail_password, scan_mail_controls, control_section
 
 LOG = logging.getLogger('gpushare_monitor')
 MAX_RESPONSE = 1024 * 1024
+AUTH_REJECTIONS = (401, 403, 20013, '401', '403', '20013')
+SELF_RELEASE_WINDOW_SECONDS = 180
 UNSAFE_PATH_PARTS = {'start', 'stop', 'restart', 'reboot', 'boot', 'create', 'buy', 'order', 'pay', 'charge', 'release', 'delete', 'update', 'operate', 'power', 'rent'}
 
 
@@ -106,6 +109,12 @@ def validate(cfg):
         raise ValueError('target.gpu_model 不允许为空')
     if mode == 'machine' and not str(target.get('machine_id', '')).strip():
         raise ValueError('机器精确匹配模式须填写 target.machine_id')
+    if 'instance_id' in target:
+        if mode != 'machine' or source.get('kind') != 'gpushare_market':
+            raise ValueError('实例状态检查仅支持云市场的指定机器模式')
+        if (not isinstance(target['instance_id'], str)
+                or not re.fullmatch(r'I[A-Za-z0-9]+', target['instance_id'])):
+            raise ValueError('target.instance_id 格式无效')
     if type(target.get('gpu_count')) is not int or target['gpu_count'] < 1:
         raise ValueError('target.gpu_count 必须是正整数')
     if mode == 'gpu_model' and source.get('kind') != 'gpushare_market':
@@ -127,7 +136,7 @@ def validate(cfg):
         if query.get('gpuName') != target.get('gpu_model'):
             raise ValueError('云市场 gpuName 必须与目标显卡型号一致')
         if query.get('vmType') != 'docker':
-            raise ValueError('仅支持截图中验证的 vmType=docker')
+            raise ValueError('云市场查询仅支持 vmType=docker')
         try:
             page_size = int(query.get('ps', '0'))
             min_num = int(query.get('minGpuNum', '0'))
@@ -195,6 +204,76 @@ def fetch_one_json(src):
         raise ProbeError('接口返回非 JSON 数据（可能需要登录）') from exc
 
 
+class InventoryInstance(NamedTuple):
+    status: str
+    stopped_at: str | None = None
+    recently_released: int = 0
+
+
+def instance_time(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if stamp.tzinfo is None:
+            raise ValueError()
+        return stamp.astimezone(timezone.utc)
+    except (AttributeError, ValueError, TypeError, OverflowError):
+        raise ProbeError('实例时间格式无效') from None
+
+
+def inventory_instance(cfg, now):
+    """Check the exact bound instance via GET before allowing an inventory alert."""
+    target = cfg['target']
+    if 'instance_id' not in target:
+        return None
+    instance_id = target['instance_id']
+    query = urlencode({'pn': 1, 'ps': 10, 'keyword': instance_id})
+    response = fetch_one_json({
+        'url': 'https://api.gpushare.com/app/api/instance/list?' + query,
+        'method': 'GET', 'headers': cfg['source'].get('headers', {}),
+    })
+    if not isinstance(response, dict):
+        raise ProbeError('实例查询响应格式无效')
+    code = response.get('status')
+    if code in AUTH_REJECTIONS:
+        raise AuthenticationError('实例查询认证失败')
+    body = response.get('data')
+    if not ((type(code) is int and code == 0) or code == '0') or not isinstance(body, dict):
+        raise ProbeError('实例查询未成功')
+    rows, total = body.get('list'), body.get('total')
+    if not isinstance(rows, list) or type(total) is not int or total != len(rows):
+        raise ProbeError('实例查询结果不完整')
+    matches = [r for r in rows if isinstance(r, dict) and r.get('instanceId') == instance_id]
+    if len(matches) != 1:
+        raise ProbeError('未找到唯一匹配的实例')
+    row = matches[0]
+    machine = row.get('machine')
+    if (row.get('deleted') != 0 or row.get('machineId') != target['machine_id']
+            or not isinstance(machine, dict) or machine.get('gpuName') != target['gpu_model']):
+        raise ProbeError('实例已删除或与监控目标不符')
+    pending = row.get('isPending')
+    status = row.get('status')
+    if type(pending) is not int or pending not in (0, 1):
+        raise ProbeError('实例操作状态无效')
+    if pending or status in ('starting', 'stopping') or row.get('actionStatus') == 'pending':
+        return InventoryInstance('pending')
+    if status == 'running':
+        return InventoryInstance('running')
+    if status == 'stop' and row.get('actionStatus') == 'success':
+        if row.get('lastStopTime') is None:
+            return InventoryInstance('stop')
+        stopped_at = instance_time(row['lastStopTime'])
+        age = (instance_time(row.get('serverTime') or now) - stopped_at).total_seconds()
+        if age < 0:
+            raise ProbeError('实例关机时间晚于查询时间')
+        released = 0
+        if age <= SELF_RELEASE_WINDOW_SECONDS:
+            released = row.get('unit')
+            if type(released) is not int or released < 1:
+                raise ProbeError('无法确认实例释放的显卡数量')
+        return InventoryInstance('stop', stopped_at.isoformat(), released)
+    raise ProbeError('无法确认实例是否已关机')
+
+
 def market_page_url(url, page):
     """Preserve every observed filter; only change the positive page number."""
     parts = urlsplit(url)
@@ -206,7 +285,7 @@ def market_page_url(url, page):
 
 def validate_market_page(data):
     """Check business success and pagination structure before any inventory evaluation."""
-    if isinstance(data, dict) and data.get('status') in (401, 403, '401', '403'):
+    if isinstance(data, dict) and data.get('status') in AUTH_REJECTIONS:
         raise AuthenticationError('云市场认证失败：请更新本地 Token 或检查访问权限')
     if not isinstance(data, dict) or type(data.get('status')) is not int or data['status'] != 0:
         raise ProbeError('云市场返回非成功状态（可能未登录或登录态失效）')
@@ -441,17 +520,13 @@ def describe_json_shape(data, max_depth=4, max_lines=32):
 
 
 def validate_market_diagnostic(source):
-    """Allow one screenshot-confirmed read-only GET for schema investigation.
-
-    The endpoint's *response semantics* are not verified yet, so this must never
-    enable actual alerts or write back to GPUShare.
-    """
+    """Restrict diagnostics to the read-only official market endpoint."""
     parts = urlsplit(source.get('url', ''))
     if (parts.scheme != 'https' or parts.hostname != 'api.gpushare.com'
             or parts.port not in (None, 443) or parts.username or parts.password
             or parts.fragment or parts.path != '/app/api/market/machine/list'
             or source.get('method', 'GET') != 'GET'):
-        raise ValueError('诊断模式只允许截图中的 GET https://api.gpushare.com/app/api/market/machine/list')
+        raise ValueError('诊断模式只允许 GET https://api.gpushare.com/app/api/market/machine/list')
 
 
 def smtp_config():
@@ -480,7 +555,8 @@ def send_mail(subject, body):
             return html_escape(line, quote=True)
         rendered = '<br>\n'.join(_render_line(line) for line in body.splitlines())
         msg.add_alternative('<html><body>' + rendered + '</body></html>', subtype='html')
-    user, password = os.environ.get('SMTP_USER', ''), os.environ.get('SMTP_PASSWORD', '')
+    user = os.environ.get('SMTP_USER', '')
+    password = read_mail_password(os.environ, 'SMTP_PASSWORD')
     if bool(user) != bool(password):
         raise RuntimeError('SMTP_USER 与 SMTP_PASSWORD 必须同时设置')
     host = m['SMTP_HOST']
@@ -531,6 +607,43 @@ def target_signature(cfg):
             f"{t['gpu_model']}:{t['gpu_count']}:{cfg['source']['url']}")
 
 
+def mark_unavailable(state):
+    state.pop('running_free_gpus', None)
+    state['unavailable_streak'] = state.get('unavailable_streak', 0) + 1
+    if state['unavailable_streak'] >= 2:
+        state['alerted'] = False
+        # Keep the stop timestamp so the same shutdown cannot mute a new listing.
+        state.pop('self_release_limit', None)
+
+
+def inventory_suppression(state, instance, free):
+    """Only the first availability episode after a recent shutdown can be our own."""
+    state['instance_status'] = instance.status
+    if instance.status == 'running':
+        state['alerted'] = False
+        state['running_free_gpus'] = free
+        state.pop('self_release_limit', None)
+    if instance.status != 'stop':
+        return 'instance ' + instance.status
+
+    prior_free = state.pop('running_free_gpus', 0)
+    if instance.stopped_at and instance.stopped_at != state.get('last_stop_time'):
+        state['last_stop_time'] = instance.stopped_at
+        state.pop('self_release_limit', None)
+        if instance.recently_released:
+            # Cards already free while running are not new supply either.
+            state['self_release_limit'] = prior_free + instance.recently_released
+    if free <= state.get('self_release_limit', 0):
+        # After the platform has had time to publish the release, a drop in
+        # stock lowers the threshold for recognizing subsequent new supply.
+        if not instance.recently_released:
+            state['self_release_limit'] = free
+        state['alerted'] = False
+        return 'own GPU release'
+    state.pop('self_release_limit', None)
+    return None
+
+
 def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
     now = now or datetime.now(timezone.utc).isoformat(timespec='seconds')
     result = dict(state)
@@ -543,18 +656,18 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
                     if k in result}
         result = {'signature': signature, 'alerted': False, 'unavailable_streak': 0,
                   'errors': 0, **controls}
+    result.pop('instance_status', None)
     try:
         data = probe(cfg['source'])
         available, free = evaluate(data, cfg)
+        instance = inventory_instance(cfg, now) if available else None
     except NotListed:
         result['errors'] = 0
         result['auth_failure_alerted'] = False
-        result['unavailable_streak'] = result.get('unavailable_streak', 0) + 1
+        mark_unavailable(result)
         result['last_status'] = 'not_listed'
         result['last_check'] = now
         result.pop('free_gpus', None)
-        if result['unavailable_streak'] >= 2:
-            result['alerted'] = False
         return result, 'NOT_LISTED: no matching resource in complete market listing'
     except AuthenticationError:
         result['errors'] = result.get('errors', 0) + 1
@@ -568,6 +681,7 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
         result['unavailable_streak'] = 0
         result['last_status'] = 'unknown'
         result['last_check'] = now
+        result.pop('free_gpus', None)
         return result, f'UNKNOWN: {exc}'
     result['errors'] = 0
     result['auth_failure_alerted'] = False
@@ -576,6 +690,10 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
     if available:
         result['unavailable_streak'] = 0
         result['last_status'] = 'available'
+        if instance is not None:
+            reason = inventory_suppression(result, instance, free)
+            if reason:
+                return result, f'AVAILABLE: inventory mail suppressed ({reason})'
         if not result.get('alerted'):
             target = cfg['target']
             if cfg['source'].get('kind') == 'gpushare_market':
@@ -609,9 +727,7 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
             return result, 'AVAILABLE: mail sent'
         return result, 'AVAILABLE: already notified'
     result['last_status'] = 'unavailable'
-    result['unavailable_streak'] = result.get('unavailable_streak', 0) + 1
-    if result['unavailable_streak'] >= 2:
-        result['alerted'] = False
+    mark_unavailable(result)
     return result, f'UNAVAILABLE: {free} free'
 
 
@@ -670,7 +786,7 @@ def health_mail_if_needed(state, notify=send_mail, now=None):
                 now - state.get('last_auth_alert_epoch', 0) < 6 * 3600):
             return state
         notify('【GPUShare】登录态失效或权限不足，请检查 Token',
-               'GPUShare 只读市场接口拒绝了认证，当前无法可靠查询 GPU 库存。\n'
+               'GPUShare 只读查询认证失败，当前无法可靠判断是否应发送库存提醒。\n'
                '可能原因：Token 已过期、已被撤销，或账号没有访问权限。\n\n'
                '请自行在浏览器登录 GPUShare，获取新的 Authorization 请求头，'
                '仅在服务器本地更新项目目录的 .env 中的\n'
@@ -779,6 +895,9 @@ def main(argv=None):
             label = f"model={target['gpu_model']} machine={target.get('machine_id', 'any')}"
             try:
                 avail, free = evaluate(fetch_json(item['source']), item)
+                instance = inventory_instance(item, datetime.now(timezone.utc).isoformat()) if avail else None
+                if instance is not None:
+                    label += f' instance_status={instance.status}'
                 print(f"{'AVAILABLE' if avail else 'UNAVAILABLE'} eligible_free={free} {label}")
             except NotListed:
                 print(f'NOT_LISTED: no matching resource in complete listing; {label}')
@@ -786,16 +905,18 @@ def main(argv=None):
                 print(f'UNKNOWN: {exc}; {label}')
                 exit_code = 2
         return exit_code
-    control = read_control_config() if args.command == 'monitor' else None
     with process_lock(args.state):
         while True:
             round_started = time.monotonic()
             state = load_state(args.state)
-            if control is not None:
+            if args.command == 'monitor':
                 try:
-                    state, actions = scan_mail_controls(state, control)
-                    # Persist accepted commands before acknowledgement or market polling.
-                    save_state(args.state, state)
+                    control = read_control_config()
+                    actions = []
+                    if control is not None:
+                        state, actions = scan_mail_controls(state, control)
+                        # Persist accepted commands before acknowledgement or market polling.
+                        save_state(args.state, state)
                     for action in actions:
                         message = (f'GPUShare 监测已{"暂停" if action == "pause" else "恢复"}。\n'
                                    '此操作适用于全部监控目标，不会控制云端实例。')

@@ -98,7 +98,7 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(load_state(p), {'a': True})
             self.assertEqual(p.stat().st_mode & 0o777, 0o600)
 
-    def test_screenshot_instance_target(self):
+    def test_example_instance_target(self):
         cfg_path = Path(__file__).resolve().parent.parent/'config.my-instance.example.json'
         cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
         self.assertEqual(cfg['target']['gpu_model'], '4090-48G')
@@ -112,9 +112,9 @@ class MonitorTests(unittest.TestCase):
 
     def test_offline_inspect_json_no_secrets(self):
         data = {'data': {'machines': [
-            {'machineId': 'MACHL7cYdJ32V4WRGwRGsbSN', 'idleGpuCount': 1,
+            {'machineId': 'MACHExample', 'idleGpuCount': 1,
              'token': 'secret-never-print'}, {'machineId': 'another', 'idleGpuCount': 5}]}}
-        msg = inspect_json(data, 'MACHL7cYdJ32V4WRGwRGsbSN')
+        msg = inspect_json(data, 'MACHExample')
         self.assertIn('idleGpuCount', msg)
         self.assertIn('machineId', msg)
         self.assertNotIn('secret-never-print', msg)
@@ -146,7 +146,7 @@ class MonitorTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 validate_market_diagnostic(bad)
 
-    def test_screenshot_market_is_configured_to_read_only_get(self):
+    def test_example_market_is_configured_to_read_only_get(self):
         cfg = json.loads((Path(__file__).resolve().parent.parent /
                           'config.my-instance.example.json').read_text(encoding='utf-8'))
         self.assertTrue(cfg['source']['confirmed_read_only'])
