@@ -91,6 +91,32 @@ def run_step(api, state=None, now=AFTER, persist=lambda value: None, **kwargs):
 
 
 class OneTimeStartTests(unittest.TestCase):
+    def test_bound_instance_rejects_another_instance_on_same_machine(self):
+        cfg = config()
+        current = grant()
+        cfg['target']['instance_id'] = current['instance_id']
+        self.assertEqual(selected_config(cfg, current), cfg)
+        old = dict(current, instance_id='IOldInstance')
+        with self.assertRaisesRegex(SafetyError, '实例 ID') as error:
+            selected_config(cfg, old)
+        self.assertNotIn(old['instance_id'], str(error.exception))
+        del cfg['target']['instance_id']
+        self.assertEqual(selected_config(cfg, old), cfg)
+
+    def test_switch_keeps_previous_confirmation_and_notice_read_only(self):
+        cfg = config()
+        cfg['target']['instance_id'] = 'INewInstance'
+        for flags in (dict(pending_request=True, dispatch_at=AFTER.isoformat()),
+                      dict(authorization_consumed=True, phase='succeeded')):
+            with self.subTest(flags=flags):
+                previous = dict(grant(), **flags)
+                api = FakeAPI()
+                api.record['status'] = 'running'
+                _, event = step(previous, selected_config(cfg, previous), api,
+                                lambda value: None, clock=lambda: AFTER)
+                self.assertEqual(event, 'succeeded')
+                self.assertEqual(api.starts, [])
+
     def test_before_and_exact_deadline_never_query_or_start(self):
         for now in (BEFORE, LIMIT):
             api = FakeAPI()

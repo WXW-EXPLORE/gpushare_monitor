@@ -1,0 +1,215 @@
+"""Real browser + Flask over loopback HTTPS. No production credentials, GPU requests or systemd."""
+import json
+import re
+import secrets
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from werkzeug.serving import make_server
+
+import web_console as web
+import web_actions as ops
+import start_monitor as sm
+
+EMAIL = 'reader@example.test'
+SCREENS = Path('screenshots')
+
+
+@contextmanager
+def dashboard():
+    """Use a new working directory and new auth/session state for every scenario."""
+    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        root = Path(temp)
+        shutil.copytree(sm.ROOT / 'web', root / 'web')
+        config = json.loads((sm.ROOT / 'config.my-instance.example.json').read_text())
+        config['target'].update(instance_id='Idemo001', machine_id='MACHdemo001')
+        ops.save_state(root / 'config.json', config)
+        env = root / '.env'
+        env.write_text(f'SMTP_TO={EMAIL}\nCONTROL_AUTHORIZED_FROM={EMAIL}\n'
+                       'IMAP_USER=monitor@example.test\nIMAP_HOST=example.test\n'
+                       f'IMAP_PASSWORD=dummy\nCONTROL_SECRET={secrets.token_hex(32)}\n')
+        env.chmod(0o600)
+        state = root / 'state' / 'state.json'
+        ops.save_state(state, dict(last_status='available', free_gpus=1, errors=0,
+                                   last_check=sm.utcnow().isoformat()))
+        fixture = SimpleNamespace(code=None, calls=[], state=state, env=env)
+        units = {ops.MONITOR: 'active', sm.SERVICE: 'inactive', sm.TIMER: 'inactive'}
+
+        def deliver(subject, body):
+            fixture.code = re.search(r'\b[0-9]{6}\b', body)[0]
+            assert fixture.code not in subject
+
+        def control(verb, unit):
+            fixture.calls.append((verb, unit))
+            units[unit] = 'inactive' if verb == 'stop' else 'active'
+
+        def action(payload):
+            try:
+                return dict(ok=True, message=ops.execute(payload))
+            except ops.Refused as exc:
+                return dict(ok=False, message=str(exc))
+
+        class TestAPI:
+            def __init__(self, cfg):
+                assert cfg['target']['instance_id'] == 'Idemo001'
+
+            def instance(self, instance_id):
+                return dict(instanceId=instance_id, machineId='MACHdemo001', unit=1,
+                            machine=dict(gpuName='4090-48G', vmType='docker'), skuName='payg',
+                            status='stop', isPending=0, payType='postpaid', deleted=0)
+
+        def stub(obj, key, value):
+            stack.enter_context(patch.object(obj, key, value))
+
+        # Fail closed even if an unexpected path tries to reach an external API.
+        original_connect = socket.socket.connect
+
+        def loopback(sock, addr):
+            if not isinstance(addr, tuple) or addr[0] not in ('127.0.0.1', '::1'):
+                raise AssertionError('Unexpected external connection')
+            return original_connect(sock, addr)
+
+        stub(socket.socket, 'connect', loopback)
+        stub(sm, 'ROOT', root)
+        stub(sm, 'GRANT', state.parent / 'grant.json')
+        stub(ops, 'CONFIG', root / 'config.json')
+        stub(ops, 'ENV', env)
+        stub(ops, 'STATE', state)
+        stub(ops, 'unit_state', units.__getitem__)
+        stub(ops, 'control', control)
+        stub(ops, 'subprocess', SimpleNamespace(run=lambda *a, **kw: SimpleNamespace(returncode=0)))
+        stub(sm, 'CloudAPI', TestAPI)
+        stub(ops.tokens, 'fetch_json', lambda *args: {})
+        stub(ops.tokens, 'inventory_instance', lambda *args: None)
+        stub(web, 'send_mail', deliver)
+        stub(web, 'local_action', action)
+        for table in (web.challenges, web.sessions, web.events):
+            table.clear()
+        with make_server('127.0.0.1', 0, web.app, ssl_context='adhoc') as server:
+            stub(web, 'HOST', f'127.0.0.1:{server.server_port}')
+            stack.enter_context(patch.dict(web.app.config, TRUSTED_HOSTS=['127.0.0.1']))
+            fixture.url = 'https://' + web.HOST + web.BASE
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield fixture
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+def exercise(browser, width):
+    from playwright.sync_api import expect
+    ctx = browser.new_context(ignore_https_errors=True, viewport=dict(width=width, height=840),
+                              timezone_id='America/New_York', locale='zh-CN', has_touch=width < 600)
+    page = ctx.new_page()
+    page.set_default_timeout(8000)
+    errors = []
+    page.on('pageerror', lambda exc: errors.append(str(exc)))
+    el = page.locator
+
+    def capture(name):
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), name
+        page.screenshot(path=SCREENS / f'{width}-{name}.png', full_page=True)
+
+    def submit(word):
+        el('#word').fill(word)
+        el('#accept').click()
+
+    try:
+        with dashboard() as fixture:
+            page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(fixture.url)
+                       else r.abort())
+            assert page.goto(fixture.url).status == 200
+            expect(el('#login')).to_be_visible()
+            expect(el('#dashboard')).to_be_hidden()
+            capture('login')
+            el('#email').fill(EMAIL)
+            el('#send').click()
+            expect(el('#loginNote')).to_contain_text('如邮箱已绑定')
+            assert fixture.code and fixture.code not in page.content()
+            el('#code').fill(f'{(int(fixture.code)+1)%1000000:06}')
+            el('#signin .wide').click()
+            expect(el('#loginNote')).to_contain_text('无效')
+            el('#code').fill(fixture.code)
+            el('#signin .wide').click()
+            expect(el('#dashboard')).to_be_visible()
+            cookie, = ctx.cookies()
+            assert cookie['httpOnly'] and cookie['secure'] and cookie['sameSite'] == 'Strict'
+            assert cookie['path'] == web.BASE
+            page.reload()
+            expect(el('#stock')).to_contain_text('1 张空闲')
+            el('#query').click()
+            expect(el('#cloud')).to_contain_text('已关机')
+            el('#token').fill('not a token')
+            el('#update button').click()
+            expect(el('#toast')).to_contain_text('格式无效')
+            assert not fixture.calls
+            el('#token').fill('Bearer dummy.browser.test')
+            el('#update button').click()
+            expect(el('#toast')).to_contain_text('Token 已保存')
+            expect(el('#token')).to_have_value('')
+            assert 'dummy.browser.test' in fixture.env.read_text()
+            assert fixture.env.stat().st_mode & 0o777 == 0o600
+            assert fixture.calls == [('restart', ops.MONITOR)]
+            el('#timing').select_option('later')
+            el('#date').fill('2099-12-20T08:30')
+            el('#cost').fill('2.95')
+            el('#plan button').click()
+            expect(el('#details')).to_contain_text('2099-12-20 08:30')
+            capture('confirm')
+            submit('NO')
+            expect(el('#dialogNote')).to_contain_text('START')
+            assert not sm.GRANT.exists()
+            submit('START')
+            expect(el('#cancel')).to_be_visible()
+            grant = ops.load_state(sm.GRANT)
+            assert grant['not_before'] == '2099-12-20T00:30:00+00:00'
+            assert grant['max_total_hourly_price_cny'] == '2.95'
+            assert grant['max_successful_starts'] == 1
+            assert fixture.calls[-1] == ('start', sm.SERVICE)
+            expect(el('#plan')).to_be_hidden()
+            capture('task')
+            el('#cancel').click()
+            submit('CANCEL')
+            expect(el('#plan')).to_be_visible()
+            assert not ops.active(ops.load_state(sm.GRANT))
+            assert fixture.calls[-1] == ('stop', sm.SERVICE)
+            el('#timing').select_option('now')
+            el('#plan button').click()
+            expect(el('#details')).to_contain_text('立即开始')
+            submit('START')
+            expect(el('#cancel')).to_be_visible()
+            grant = ops.load_state(sm.GRANT)
+            assert grant['authorization_sequence'] == 2
+            ops.save_state(sm.GRANT, dict(grant, pending_request=True, phase='verifying'))
+            el('#refresh').click()
+            expect(el('#warning')).to_contain_text('禁止重复开机或取消')
+            expect(el('#cancel')).to_be_hidden()
+            expect(el('#plan')).to_be_hidden()
+            el('#logout').click()
+            expect(el('#login')).to_be_visible()
+            assert not web.sessions
+            assert not errors, errors
+            print(f'PASS {width}px · login, session, token, instance, schedule, cancel, immediate, pending, logout')
+    finally:
+        ctx.close()
+
+
+if __name__ == '__main__':
+    from playwright.sync_api import sync_playwright
+    SCREENS.mkdir(exist_ok=True)
+    with sync_playwright() as pw:
+        browser = getattr(pw, sys.argv[1]).launch()
+        try:
+            for viewport in (1366, 375):
+                exercise(browser, viewport)
+        finally:
+            browser.close()

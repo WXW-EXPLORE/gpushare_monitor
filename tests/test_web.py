@@ -1,0 +1,167 @@
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import web_actions as ops
+import start_monitor as sm
+try:
+    import web_console as web
+except ModuleNotFoundError as exc:
+    if exc.name != 'flask':
+        raise
+    web = None
+
+
+@unittest.skipIf(web is None, 'Install requirements-web.txt for HTTP tests')
+class Login(unittest.TestCase):
+    def setUp(self):
+        self.client = web.app.test_client()
+        self.base = 'https://' + web.HOST
+        self.headers = {'Origin': self.base, 'X-GSM': '1'}
+        self.mail = 'private@example.test'
+        self.patchers = [patch.dict(os.environ, SMTP_TO=self.mail, CONTROL_AUTHORIZED_FROM=self.mail),
+                         patch.object(sm, 'refresh_environment'), patch.object(web, 'send_mail'),
+                         patch.object(web, 'local_action')]
+        for p in self.patchers:
+            p.start()
+            self.addCleanup(p.stop)
+        for table in [web.sessions, web.challenges, web.events]:
+            table.clear()
+
+    def post(self, op, **data):
+        return self.client.post(web.BASE+'api/'+op, base_url=self.base, headers=self.headers, json=data)
+
+    def issue(self):
+        r = self.post('code', email=self.mail)
+        self.assertEqual(r.status_code, 200)
+        code = re.search(r'\d{6}', web.send_mail.call_args.args[1])[0]
+        self.assertNotIn(code.encode(), r.data)
+        return dict(challenge=r.json['challenge'], code=code)
+
+    def test_guards(self):
+        for action in ['token','arm','cancel','control','status','instance']:
+            self.assertEqual(self.post(action).status_code, 401)
+        web.local_action.assert_not_called()
+        self.assertEqual(self.post('code',email='unknown@example.test').status_code, 200)
+        web.send_mail.assert_not_called()
+        self.assertEqual(self.post('token',token='a'*20000).status_code,413)
+        self.headers['Origin']='https://example.test'
+        self.assertEqual(self.post('code', email=self.mail).status_code,403)
+        web.send_mail.assert_not_called()
+
+    def test_session(self):
+        data = self.issue()
+        self.assertEqual(self.post('code',email=self.mail).status_code,429)
+        response = self.post('login', **data)
+        self.assertEqual(response.status_code,200)
+        for attr in ['Secure','HttpOnly','SameSite=Strict','Path='+web.BASE]:
+            self.assertIn(attr,response.headers['Set-Cookie'])
+        self.assertEqual(self.post('login', **data).status_code,400)
+        self.assertEqual(self.post('status').status_code,401)
+        self.headers['X-Session']=response.json['csrf']
+        with patch.object(web,'snapshot',return_value=dict(active=True)):
+            self.assertTrue(self.post('status').json['active'])
+        web.local_action.return_value={'ok':True}
+        self.assertEqual(self.post('token',token='fake',action='arm').status_code,200)
+        web.local_action.assert_called_once_with(dict(action='token',token='fake'))
+        self.assertEqual(self.post('logout').status_code,200)
+        self.assertEqual(self.post('status').status_code,401)
+
+    def test_failed_attempts(self):
+        data = self.issue()
+        for _ in range(5):
+            self.assertEqual(self.post('login',challenge=data['challenge'],code='bad').status_code,400)
+        self.assertEqual(self.post('login',**data).status_code,400)
+
+    def test_expiry(self):
+        data = self.issue()
+        web.challenges[data['challenge']]['expires']=0
+        self.assertEqual(self.post('login',**data).status_code,400)
+
+
+class Actions(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root=Path(tmp.name)
+        self.machine=dict(instance_id='Ifake001',machine_id='MACHfake123',gpu_model='Test',gpu_count=1)
+        for item in [patch.object(sm,'ROOT',root),patch.object(sm,'GRANT',root/'grant'),
+                     patch.object(ops,'CONFIG',root/'config'),patch.object(ops,'ENV',root/'.env'),
+                     patch.object(ops,'control'),patch.object(ops,'unit_state',return_value='inactive'),
+                     patch.object(sm,'selected_config'),patch.object(sm,'identity'),
+                     patch.object(sm,'refresh_environment'),patch.object(sm,'CloudAPI'),
+                     patch.object(ops.subprocess,'run')]:
+            item.start()
+            self.addCleanup(item.stop)
+        ops.subprocess.run.return_value.returncode=0
+        ops.save_state(ops.CONFIG,dict(target=self.machine))
+        self.data=dict(action='arm',price='3',when='now',confirm='START', version=ops.version({}, self.machine))
+
+    def test_lifecycle(self):
+        ops.execute(self.data)
+        ops.control.assert_called_once_with('start',sm.SERVICE)
+        state=ops.load_state(sm.GRANT)
+        self.assertTrue(ops.active(state))
+        self.assertEqual(state['max_successful_starts'],1)
+        self.assertTrue(state['prohibit_retention_changes'])
+        self.assertRaises(ops.Refused, ops.execute, self.data)
+        cancel=dict(action='cancel',version=self.data['version'],confirm='CANCEL')
+        self.assertRaises(ops.Refused, ops.execute,cancel)
+        cancel['version']=ops.version(state,self.machine)
+        ops.save_state(sm.GRANT,dict(state,pending_request=True))
+        self.assertRaises(ops.Refused,ops.execute,cancel)
+        self.assertEqual(ops.control.call_count,1)
+        ops.save_state(sm.GRANT,state)
+        ops.unit_state.return_value='active'
+        ops.execute(cancel)
+        ops.control.assert_called_with('stop',sm.SERVICE)
+        self.assertFalse(ops.active(ops.load_state(sm.GRANT)))
+        self.assertRaises(ops.Refused,ops.execute,cancel)
+        sm.CloudAPI.return_value.start.assert_not_called()
+
+    def test_invalid(self):
+        for overrides in [dict(price='0'),dict(price='NaN'),dict(confirm=''),dict(when='Yesterday'),
+                          dict(instance_id='Iother'),dict(tmpQuota='10'),dict(action='stop')]:
+            self.assertRaises(ops.Refused,ops.execute,dict(self.data,**overrides))
+        self.assertFalse(sm.GRANT.exists())
+        ops.control.assert_not_called()
+
+    def test_start_failure(self):
+        ops.control.side_effect=OSError()
+        self.assertRaises(ops.Refused,ops.execute,self.data)
+        self.assertFalse(ops.active(ops.load_state(sm.GRANT)))
+
+    def test_token(self):
+        with patch.object(ops.tokens,'update') as update:
+            update.side_effect=ops.AuthenticationError('private')
+            with self.assertRaises(ops.Refused) as caught:
+                ops.execute(dict(action='token',token='private'))
+            self.assertNotIn('private',str(caught.exception))
+            ops.control.assert_not_called()
+            update.side_effect=None
+            ops.unit_state.return_value='active'
+            ops.execute(dict(action='token',token='test'))
+            ops.control.assert_called_once_with('restart',ops.MONITOR)
+
+    def test_beijing_schedule_and_current_target(self):
+        ops.execute(dict(self.data, when='2099-12-20 08:30', price='2.95'))
+        grant=ops.load_state(sm.GRANT)
+        self.assertEqual(grant['not_before'],'2099-12-20T00:30:00+00:00')
+        self.assertEqual(grant['max_total_hourly_price_cny'],'2.95')
+        self.assertTrue(all(grant[k]==v for k,v in self.machine.items()))
+
+    def test_race_on_cancel_keeps_pending_request(self):
+        ops.execute(self.data)
+        old=ops.load_state(sm.GRANT)
+        data=dict(action='cancel',version=ops.version(old,self.machine),confirm='CANCEL')
+        ops.unit_state.return_value='active'
+        def racing_stop(verb, unit):
+            if verb=='stop':
+                ops.save_state(sm.GRANT,dict(old,pending_request=True,phase='dispatching'))
+        ops.control.side_effect=racing_stop
+        self.assertRaises(ops.Refused,ops.execute,data)
+        self.assertTrue(ops.load_state(sm.GRANT)['pending_request'])
+        ops.control.assert_called_with('start',sm.SERVICE)

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GPUShare · 监控台</title>
+<link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css"><script src="app.js" defer></script>
+</head>
+<body>
+<header><nav><div class="brand"><img src="mark.svg" alt="">GPUShare<span>监控台</span></div>
+<div class="row"><span class="quiet" id="clock">北京时间 · UTC+8</span><button class="plain" id="logout" hidden>退出登录</button></div></nav></header>
+<main>
+<section id="login" hidden>
+<div class="cover">
+<div class="tag">GPU MONITOR</div>
+<h1>掌握每一次空闲</h1>
+<p>查看实时任务进度，安排下一次开机。</p>
+<svg class="art" viewBox="0 0 430 250" fill="none" aria-hidden="true">
+<defs>
+<linearGradient id="plate" x2="1" y2="1"><stop stop-color="#398d81"/><stop offset="1" stop-color="#034846"/></linearGradient>
+<linearGradient id="die" x2=".9" y2=".9"><stop stop-color="#baffdd"/><stop offset="1" stop-color="#32cbb0"/></linearGradient>
+<pattern width="16" height="16" patternUnits="userSpaceOnUse" id="dot"><circle cx="4" cy="4" r=".85" fill="#8ef4da" opacity=".35"/></pattern>
+<g id="wire" stroke="#65cfb6"><path d="M0 60h-50l-36-20h-40m126 32h-70l-32-18h-14M0 84h-102M0 96h-70l-32 18h-26M0 108h-50l-36 20h-22"/><g fill="#a5ffda"><circle cx="-126" cy="40" r="2"/><circle cx="-102" cy="84" r="2"/><circle cx="-108" cy="128" r="2"/></g></g>
+</defs>
+<rect width="430" height="250" fill="url(#dot)"/>
+<g transform="translate(215 30) scale(1 .55) rotate(45) translate(0 15)">
+<g opacity=".75"><use href="#wire"/><use href="#wire" transform="rotate(90 84 84)"/><use href="#wire" transform="rotate(180 84 84)"/><use href="#wire" transform="rotate(270 84 84)"/></g>
+<rect width="168" height="168" rx="14" fill="#062c31" stroke="#6db6a6" stroke-dasharray="3 5" stroke-width="8"/>
+<rect x="-13" y="-13" width="168" height="168" rx="12" fill="url(#plate)" stroke="#8be2c7" stroke-width="2"/>
+<rect x="3" y="3" width="136" height="136" rx="9" stroke="#80f0c9"/>
+<rect x="17" y="17" width="108" height="108" rx="7" fill="#082932" stroke="#84e8c5"/>
+<rect x="6" y="6" width="108" height="108" rx="7" fill="url(#die)" stroke="#e0fff4" stroke-width="2"/>
+<path d="M20 20h80v80H20zm0 20h80M20 60h80M20 80h80M40 20v80M60 20v80M80 20v80" stroke="#11736a" opacity=".52"/>
+<rect x="40" y="40" width="40" height="40" rx="3" fill="#0c675e"/>
+</g></svg>
+</div>
+<form id="signin">
+<h2>邮箱登录</h2><p>使用接收监控通知的邮箱登录。</p>
+<label for="email">邮箱地址</label><input type="email" required autocomplete="email" id="email" placeholder="请输入绑定邮箱" maxlength="254">
+<label for="code">邮箱验证码</label>
+<div class="row"><input id="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位数字"><button type="button" class="soft" id="send">获取验证码</button></div>
+<button class="primary wide">登录监控台</button>
+<small id="loginNote" role="status">验证码在 5 分钟内有效，仅可使用一次。</small>
+</form></section>
+<section id="dashboard" hidden>
+<div class="spread intro"><div><div class="tag">OVERVIEW</div><h1>监控概览</h1></div><button id="refresh">刷新状态</button></div>
+<div id="warning" hidden role="alert"></div>
+<div class="cards">
+<article class="stock"><div class="spread"><h2>库存监控</h2><b id="monitor"></b></div>
+<h3 id="model"></h3><div class="big" id="stock"></div>
+<dl><dt>最近库存查询</dt><dd id="checked"></dd><dt>连续异常</dt><dd id="errors"></dd><dt>目标机器</dt><dd id="machine"></dd><dt>绑定实例</dt><dd id="instance"></dd></dl>
+<div class="row"><button id="query">查询实例</button><button class="plain" id="mail"></button></div>
+<p id="cloud" role="status">查询实例只读取平台当前状态。</p>
+</article>
+<article class="task"><div class="spread"><h2>一次性自动开机</h2><b id="worker"></b></div>
+<h3 id="phase"></h3><dl>
+<dt>开始时间</dt><dd id="when"></dd><dt>总费用上限</dt><dd id="price"></dd><dt>最近费用估算</dt><dd id="bound"></dd><dt>最近任务检查</dt><dd id="last"></dd><dt>开机请求 / 连续读错</dt><dd id="attempts"></dd></dl>
+<p id="taskHint"></p>
+<button class="danger" id="cancel" hidden>取消开机授权</button>
+<form id="plan" hidden>
+<div class="fields"><div><label for="timing">开始检查</label><select id="timing"><option value="now">立即开始</option><option value="later">指定北京时间</option></select></div>
+<div><label for="cost">总价上限（元/小时）</label><input id="cost" type="number" required min="0.01" max="9999.99" step=".01" value="3"></div></div>
+<div id="schedule" hidden><label for="date">开始时间（北京时间）</label><input type="datetime-local" id="date"></div>
+<button class="primary wide">核对开机条件</button>
+</form>
+</article>
+<article class="token"><div><h2>更新 Token</h2><p>粘贴最新的完整 Authorization，保留点号及其后全部内容。只读验证市场和实例，成功后自动重启库存服务，保留开机任务。</p></div>
+<form id="update"><label for="token">新 Token</label><div class="row"><input type="password" id="token" required maxlength="12000" spellcheck="false" autocomplete="off" placeholder="Bearer …"><button class="primary">验证并更新</button></div></form></article>
+</div><small class="foot">时间均为北京时间 · 每 30 秒刷新本地状态 · 关闭网页后后台任务继续执行</small>
+</section>
+</main>
+<dialog id="dialog"><form id="confirm"><h2 id="title"></h2><p id="details"></p><label id="prompt" for="word"></label><input id="word" required autocomplete="off"><div class="row"><button type="button" id="back">返回</button><button class="primary" id="accept">确认</button></div><small id="dialogNote" role="alert"></small></form></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>
