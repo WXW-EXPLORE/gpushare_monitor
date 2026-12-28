@@ -27,7 +27,7 @@ function signOut(){
 async function api(op, data = {}) {
   let response, result;
   try {
-    response = await fetch('api/'+op, {method:'POST', mode:'same-origin', redirect:'error',
+    response = await fetch('api/'+op, {method:'POST', mode:'same-origin', referrerPolicy:'same-origin', redirect:'error',
       headers:{'Content-Type':'application/json','X-GSM':'1','X-Session':session || ''},
       body:JSON.stringify(data)});
     result = await response.json();
