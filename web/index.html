@@ -47,7 +47,10 @@
 <div class="cards">
 <article class="stock"><div class="spread"><h2>库存监控</h2><b id="monitor"></b></div>
 <h3 id="model"></h3><div class="big" id="stock"></div>
-<dl><dt>最近库存查询</dt><dd id="checked"></dd><dt>连续异常</dt><dd id="errors"></dd><dt>目标机器</dt><dd id="machine"></dd><dt>绑定实例</dt><dd id="instance"></dd></dl>
+<dl><dt>最近库存查询</dt><dd id="checked"></dd><dt>连续异常</dt><dd id="errors"></dd></dl>
+<dl class="identifiers">
+<dt>目标机器 ID</dt><dd id="machine" dir="ltr"></dd>
+<dt>绑定实例 ID</dt><dd id="instance" dir="ltr"></dd></dl>
 <div class="row"><button id="query">查询实例</button><button class="plain" id="mail"></button></div>
 <p id="cloud" role="status">查询实例只读取平台当前状态。</p>
 </article>
@@ -57,7 +60,7 @@
 <p id="taskHint"></p>
 <button class="danger" id="cancel" hidden>取消开机授权</button>
 <form id="plan" hidden>
-<div class="fields"><div><label for="timing">开始检查</label><select id="timing"><option value="now">立即开始</option><option value="later">指定北京时间</option></select></div>
+<div class="fields"><div><label for="timing">开始检查</label><div class="select-wrap"><select id="timing"><option value="now">立即开始</option><option value="later">指定北京时间</option></select><span class="chevron" aria-hidden="true"></span></div></div>
 <div><label for="cost">总价上限（元/小时）</label><input id="cost" type="number" required min="0.01" max="9999.99" step=".01" value="3"></div></div>
 <div id="schedule" hidden><label for="date">开始时间（北京时间）</label><input type="datetime-local" id="date"></div>
 <button class="primary wide">核对开机条件</button>

@@ -17,6 +17,7 @@ function signOut(){
   sessionStorage.removeItem(sessionKey);
   session = null;
   $('dialog').close();
+  for (const id of ['instance','machine','details']) put(id,'');
   $('dashboard').hidden = true;
   $('logout').hidden = true;
   $('login').hidden = false;
@@ -161,7 +162,7 @@ function confirmAction(action,details,data={}) {
   const arm=action==='arm';
   pending={action,version:current.version,...data};
   put('title',arm?'授权一次开机':'取消本次开机授权');
-  put('details',current.model+' × '+current.count+' · 实例 '+current.instance+'\n'+details);
+  put('details',current.model+' × '+current.count+'\n目标机器 ID  '+current.machine+'\n绑定实例 ID  '+current.instance+'\n'+details);
   put('prompt',arm?'输入 START 确认授权':'输入 CANCEL 确认取消');
   put('accept',arm?'授权并监测':'撤销授权');
   $('word').value='';

@@ -22,7 +22,12 @@ class Login(unittest.TestCase):
         self.base = 'https://' + web.HOST
         self.headers = {'Origin': self.base, 'X-GSM': '1'}
         self.mail = 'private@example.test'
-        self.patchers = [patch.dict(os.environ, SMTP_TO=self.mail, CONTROL_AUTHORIZED_FROM=self.mail),
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.private = Path(temp.name) / '.env.web'
+        self.set_binding(self.mail)
+        self.patchers = [patch.object(web,'PRIVATE',self.private),
+                         patch.dict(os.environ, SMTP_TO=self.mail, CONTROL_AUTHORIZED_FROM=self.mail),
                          patch.object(sm, 'refresh_environment'), patch.object(web, 'send_mail'),
                          patch.object(web, 'local_action')]
         for p in self.patchers:
@@ -30,6 +35,54 @@ class Login(unittest.TestCase):
             self.addCleanup(p.stop)
         for table in [web.sessions, web.challenges, web.events]:
             table.clear()
+
+    def set_binding(self, address):
+        self.private.write_text(f'WEB_HOST={web.HOST}\nWEB_LOGIN_EMAIL={address}\n')
+        self.private.chmod(0o600)
+
+    def test_other_mailbox_never_gets_a_valid_challenge(self):
+        response = self.post('code', email='unrelated@example.test')
+        self.assertNotIn(response.json['challenge'], web.challenges)
+        web.send_mail.assert_not_called()
+        good = self.issue()
+        self.assertEqual(self.post('login', challenge=response.json['challenge'],
+                                   code=good['code']).status_code, 400)
+        self.assertFalse(web.sessions)
+
+    def test_mail_settings_alone_cannot_transfer_access(self):
+        other = 'other@example.test'
+        with patch.dict(os.environ, SMTP_TO=other, CONTROL_AUTHORIZED_FROM=other):
+            self.assertEqual(self.post('code', email=other).status_code, 503)
+        web.send_mail.assert_not_called()
+
+    def test_invalid_private_file_fails_closed(self):
+        self.private.chmod(0o644)
+        self.assertEqual(self.post('code', email=self.mail).status_code, 503)
+        self.set_binding(self.mail + ',other@example.test')
+        self.assertEqual(self.post('code', email=self.mail).status_code, 503)
+        self.set_binding(self.mail)
+        with self.private.open('a') as f:
+            f.write('WEB_LOGIN_EMAIL=other@example.test\n')
+        self.assertEqual(self.post('code', email=self.mail).status_code, 503)
+        self.private.unlink()
+        self.assertEqual(self.post('code', email=self.mail).status_code, 503)
+        web.send_mail.assert_not_called()
+
+    def test_challenge_cannot_survive_change_of_identity(self):
+        data = self.issue()
+        other = 'other@example.test'
+        self.set_binding(other)
+        with patch.dict(os.environ, SMTP_TO=other, CONTROL_AUTHORIZED_FROM=other):
+            self.assertEqual(self.post('login', **data).status_code, 400)
+        self.assertFalse(web.sessions)
+
+    def test_session_rechecked_before_writes(self):
+        session = self.post('login', **self.issue())
+        self.headers['X-Session'] = session.json['csrf']
+        self.private.unlink()
+        self.assertEqual(self.post('arm',confirm='START').status_code,503)
+        self.assertFalse(web.sessions)
+        web.local_action.assert_not_called()
 
     def post(self, op, **data):
         return self.client.post(web.BASE+'api/'+op, base_url=self.base, headers=self.headers, json=data)

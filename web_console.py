@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import socket
+import stat
 import time
 from collections import deque
 
@@ -16,8 +17,30 @@ import start_monitor as sm
 import web_actions as ops
 from gpushare_monitor import AuthenticationError, ProbeError, load_state, send_mail
 
+PRIVATE = sm.ROOT / '.env.web'
+
+
+def private_config():
+    """Never derive the authorized identity from an HTTP request or mail settings."""
+    try:
+        with os.fdopen(os.open(PRIVATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            metadata = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o600
+                    or metadata.st_uid != os.geteuid()):
+                return {}
+            settings = {}
+            for line in stream:
+                key, sep, value = line.strip().partition('=')
+                if not sep or key in settings or key not in {'WEB_HOST', 'WEB_LOGIN_EMAIL'}:
+                    return {}
+                settings[key] = value
+            return settings
+    except (OSError, UnicodeError):
+        return {}
+
+
 BASE = '/gpushare-monitor/'
-HOST = os.environ.get('GPUSHARE_WEB_HOST', 'monitor.example.test')
+HOST = private_config().get('WEB_HOST', 'monitor.example.test')
 COOKIE = '__Secure-gsm'
 LIFETIME = 8 * 3600
 app = Flask(__name__, static_folder=None)
@@ -48,6 +71,20 @@ def clean():
 
 def equal(a, b):
     return hmac.compare_digest(a.encode(), b.encode())
+
+
+def login_address():
+    settings = private_config()
+    address = settings.get('WEB_LOGIN_EMAIL', '').lower()
+    sm.refresh_environment(ops.ENV)
+    if (not re.fullmatch(r'[a-z0-9._+%-]+@[a-z0-9.-]+', address)
+            or settings.get('WEB_HOST') != HOST
+            or not all(equal(address, os.environ.get(key, '').lower())
+                       for key in ('SMTP_TO', 'CONTROL_AUTHORIZED_FROM'))):
+        challenges.clear()
+        sessions.clear()
+        abort(503)
+    return address
 
 
 @app.before_request
@@ -97,11 +134,7 @@ def page(asset='index.html'):
 @app.post(BASE + 'api/code')
 def send_code():
     limit('requests', 30, 60)
-    sm.refresh_environment(ops.ENV)
-    recipient = os.environ['SMTP_TO'].strip().lower()
-    if (not re.fullmatch(r'[a-z0-9._+%-]+@[a-z0-9.-]+', recipient)
-            or recipient != os.environ['CONTROL_AUTHORIZED_FROM'].strip().lower()):
-        abort(503)
+    recipient = login_address()
     challenge = secrets.token_urlsafe(32)
     if equal(request.json.get('email', '').strip().lower(), recipient):
         limit('send', 1, 60)
@@ -109,9 +142,10 @@ def send_code():
         code = f'{secrets.randbelow(1000000):06d}'
         send_mail('【GPUShare】控制台登录验证',
                   f'你的登录验证码为 {code}，5 分钟内有效，仅可使用一次。\n'
-                  f'请仅在 https://{HOST}/gpushare-monitor/ 输入。切勿转发。\n'
+                  f'请仅在 https://{HOST}{BASE} 输入。切勿转发。\n'
                   '如非本人操作，请忽略。此邮件不会启动实例或变更任务。')
-        challenges[challenge] = dict(code=code, attempts=0, expires=time.monotonic() + 300)
+        challenges[challenge] = dict(address=recipient, code=code, attempts=0,
+                                     expires=time.monotonic() + 300)
     return jsonify(challenge=challenge)
 
 
@@ -124,12 +158,13 @@ def login():
         pending['attempts'] += 1
         if pending['attempts'] >= 5:
             del challenges[key]
-    if not pending or not equal(request.json.get('code', ''), pending['code']):
+    if (not pending or not equal(pending['address'], login_address())
+            or not equal(request.json.get('code', ''), pending['code'])):
         return jsonify(message='验证码无效或已过期，请在发送验证码的页面登录。'), 400
     challenges.clear()
     sessions.pop(request.cookies.get(COOKIE), None)
     sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    sessions[sid] = dict(csrf=csrf, expires=time.monotonic() + LIFETIME)
+    sessions[sid] = dict(address=pending['address'], csrf=csrf, expires=time.monotonic() + LIFETIME)
     response = jsonify(csrf=csrf)
     response.set_cookie(COOKIE, sid, secure=True, httponly=True, samesite='Strict', path=BASE,
                         max_age=LIFETIME)
@@ -145,7 +180,7 @@ def snapshot():
     phase = grant.get('phase')
     matched = all(grant.get(k) == v for k, v in machine.items())
     return dict(model=machine['gpu_model'], count=machine['gpu_count'],
-                instance='…' + machine['instance_id'][-6:], machine='…' + machine['machine_id'][-6:],
+                instance=machine['instance_id'], machine=machine['machine_id'],
                 monitor=ops.unit_state(ops.MONITOR), paused=bool(state.get('paused')),
                 stock=STATUS.get(state.get('last_status'), '等待首次检查'),
                 free=state.get('free_gpus') if state.get('last_status') in ('available', 'unavailable') else None,
@@ -176,7 +211,8 @@ def local_action(data):
 def api(op):
     sid = request.cookies.get(COOKIE)
     session = sessions.get(sid)
-    if not session or not equal(request.headers.get('X-Session', ''), session['csrf']):
+    if (not session or not equal(request.headers.get('X-Session', ''), session['csrf'])
+            or not equal(session['address'], login_address())):
         abort(401)
     if op == 'logout':
         del sessions[sid]
@@ -186,13 +222,11 @@ def api(op):
     if op == 'status':
         return jsonify(snapshot())
     if op == 'control':
-        sm.refresh_environment(ops.ENV)
         action = 'resume' if load_state(ops.STATE).get('paused') else 'pause'
         return jsonify(url=email_control.mailto_link(action, email_control.read_control_config()))
     if op == 'instance':
         limit('query', 6, 60)
         try:
-            sm.refresh_environment(ops.ENV)
             machine = ops.target()
             cfg = sm.selected_config(load_state(ops.CONFIG), machine)
             record = sm.CloudAPI(cfg).instance(machine['instance_id'])

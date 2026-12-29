@@ -19,6 +19,8 @@ import web_actions as ops
 import start_monitor as sm
 
 EMAIL = 'reader@example.test'
+INSTANCE = 'IdemoInstance1234567890'
+MACHINE = 'MACHdemoLongIdentifier0123456789ABCD'
 SCREENS = Path('screenshots')
 
 
@@ -29,7 +31,7 @@ def dashboard():
         root = Path(temp)
         shutil.copytree(sm.ROOT / 'web', root / 'web')
         config = json.loads((sm.ROOT / 'config.my-instance.example.json').read_text())
-        config['target'].update(instance_id='Idemo001', machine_id='MACHdemo001')
+        config['target'].update(instance_id=INSTANCE, machine_id=MACHINE)
         ops.save_state(root / 'config.json', config)
         env = root / '.env'
         env.write_text(f'SMTP_TO={EMAIL}\nCONTROL_AUTHORIZED_FROM={EMAIL}\n'
@@ -58,10 +60,10 @@ def dashboard():
 
         class TestAPI:
             def __init__(self, cfg):
-                assert cfg['target']['instance_id'] == 'Idemo001'
+                assert cfg['target']['instance_id'] == INSTANCE
 
             def instance(self, instance_id):
-                return dict(instanceId=instance_id, machineId='MACHdemo001', unit=1,
+                return dict(instanceId=instance_id, machineId=MACHINE, unit=1,
                             machine=dict(gpuName='4090-48G', vmType='docker'), skuName='payg',
                             status='stop', isPending=0, payType='postpaid', deleted=0)
 
@@ -95,6 +97,10 @@ def dashboard():
         with make_server('127.0.0.1', 0, web.app, ssl_context='adhoc') as server:
             stub(web, 'HOST', f'127.0.0.1:{server.server_port}')
             stack.enter_context(patch.dict(web.app.config, TRUSTED_HOSTS=['127.0.0.1']))
+            private = root / '.env.web'
+            private.write_text(f'WEB_HOST={web.HOST}\nWEB_LOGIN_EMAIL={EMAIL}\n')
+            private.chmod(0o600)
+            stub(web, 'PRIVATE', private)
             fixture.url = 'https://' + web.HOST + web.BASE
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -130,6 +136,7 @@ def exercise(browser, width):
             assert page.goto(fixture.url).status == 200
             expect(el('#login')).to_be_visible()
             expect(el('#dashboard')).to_be_hidden()
+            assert INSTANCE not in page.content() and MACHINE not in page.content()
             capture('login')
             el('#email').fill(EMAIL)
             el('#send').click()
@@ -146,6 +153,20 @@ def exercise(browser, width):
             assert cookie['path'] == web.BASE
             page.reload()
             expect(el('#stock')).to_contain_text('1 张空闲')
+            expect(el('#machine')).to_have_text(MACHINE)
+            expect(el('#instance')).to_have_text(INSTANCE)
+            for size in ([820, width] if width > 600 else [320, width]):
+                page.set_viewport_size(dict(width=size, height=840))
+                expect(el('.chevron')).to_be_visible()
+                for selector in ['#machine', '#instance', '.stock', '.task']:
+                    assert el(selector).evaluate('node => node.scrollWidth <= node.clientWidth'), selector
+                arrow = el('.chevron').bounding_box()
+                field = el('#timing').bounding_box()
+                gap = field['x'] + field['width'] - arrow['x'] - arrow['width']
+                assert 14 <= gap <= 20, gap
+                assert el('.chevron').evaluate('n => getComputedStyle(n).pointerEvents') == 'none'
+            el('#timing').select_option('later')
+            capture('overview')
             el('#query').click()
             expect(el('#cloud')).to_contain_text('已关机')
             el('#token').fill('not a token')
@@ -164,6 +185,9 @@ def exercise(browser, width):
             el('#cost').fill('2.95')
             el('#plan button').click()
             expect(el('#details')).to_contain_text('2099-12-20 08:30')
+            for identifier in [MACHINE, INSTANCE]:
+                expect(el('#details')).to_contain_text(identifier)
+            assert el('#dialog').evaluate('n => n.scrollWidth <= n.clientWidth')
             capture('confirm')
             submit('NO')
             expect(el('#dialogNote')).to_contain_text('START')
@@ -198,7 +222,7 @@ def exercise(browser, width):
             expect(el('#login')).to_be_visible()
             assert not web.sessions
             assert not errors, errors
-            print(f'PASS {width}px · login, session, token, instance, schedule, cancel, immediate, pending, logout')
+            print(f'PASS {width}px · full IDs, arrow inset, login, session, token, instance, schedule, cancel, immediate, pending, logout')
     finally:
         ctx.close()
 
