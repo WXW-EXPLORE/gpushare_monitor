@@ -42,35 +42,63 @@
 <small id="loginNote" role="status">验证码在 5 分钟内有效，仅可使用一次。</small>
 </form></section>
 <section id="dashboard" hidden>
-<div class="spread intro"><div><div class="tag">OVERVIEW</div><h1>监控概览</h1></div><button id="refresh">刷新状态</button></div>
+<div class="spread intro">
+  <div><div class="tag">GPU MONITOR</div><h1>实例与监控</h1></div>
+  <div class="row"><button id="refresh">刷新状态</button><button id="add" class="primary">＋ 添加实例</button></div>
+</div>
 <div id="warning" hidden role="alert"></div>
 <div class="cards">
-<article class="stock"><div class="spread"><h2>库存监控</h2><b id="monitor"></b></div>
-<h3 id="model"></h3><div class="big" id="stock"></div>
-<dl><dt>最近库存查询</dt><dd id="checked"></dd><dt>连续异常</dt><dd id="errors"></dd></dl>
-<dl class="identifiers">
-<dt>目标机器 ID</dt><dd id="machine" dir="ltr"></dd>
-<dt>绑定实例 ID</dt><dd id="instance" dir="ltr"></dd></dl>
-<div class="row"><button id="query">查询实例</button><button class="plain" id="mail"></button></div>
-<p id="cloud" role="status">查询实例只读取平台当前状态。</p>
-</article>
+<div class="column">
+  <article class="stock">
+    <div class="spread"><h2>检测队列 <span id="queueCount" class="counter"></span></h2><b id="monitor"></b></div>
+    <div class="spread subline"><small id="heartbeat"></small><button class="plain" id="mail"></button></div>
+    <div id="queueList" class="records"></div>
+  </article>
+  <article class="library">
+    <div class="spread"><h2>未监控 <span id="savedCount" class="counter"></span></h2><button class="plain" id="addSaved">＋ 添加到此处</button></div>
+    <div id="savedList" class="records"></div>
+  </article>
+</div>
+<div class="column">
 <article class="task"><div class="spread"><h2>一次性自动开机</h2><b id="worker"></b></div>
+<div class="taskStatus"><div id="taskLabel"></div><div id="taskTarget"></div>
 <h3 id="phase"></h3><dl>
 <dt>开始时间</dt><dd id="when"></dd><dt>总费用上限</dt><dd id="price"></dd><dt>最近费用估算</dt><dd id="bound"></dd><dt>最近任务检查</dt><dd id="last"></dd><dt>开机请求 / 连续读错</dt><dd id="attempts"></dd></dl>
-<p id="taskHint"></p>
+</div><p id="taskHint"></p>
 <button class="danger" id="cancel" hidden>取消开机授权</button>
 <form id="plan" hidden>
+<div class="spread pick"><label for="choice">开机实例</label><button id="addStart" class="plain" type="button">＋ 新增实例</button></div>
+<div class="select-wrap"><select id="choice" required></select><span class="chevron" aria-hidden="true"></span></div>
+<div id="selection"></div>
+<p id="promotion"></p>
 <div class="fields"><div><label for="timing">开始检查</label><div class="select-wrap"><select id="timing"><option value="now">立即开始</option><option value="later">指定北京时间</option></select><span class="chevron" aria-hidden="true"></span></div></div>
 <div><label for="cost">总价上限（元/小时）</label><input id="cost" type="number" required min="0.01" max="9999.99" step=".01" value="3"></div></div>
 <div id="schedule" hidden><label for="date">开始时间（北京时间）</label><input type="datetime-local" id="date"></div>
-<button class="primary wide">核对开机条件</button>
+<button id="review" class="primary wide">核对开机条件</button>
 </form>
 </article>
 <article class="token"><div><h2>更新 Token</h2><p>粘贴最新的完整 Authorization，保留点号及其后全部内容。只读验证市场和实例，成功后自动重启库存服务，保留开机任务。</p></div>
 <form id="update"><label for="token">新 Token</label><div class="row"><input type="password" id="token" required maxlength="12000" spellcheck="false" autocomplete="off" placeholder="Bearer …"><button class="primary">验证并更新</button></div></form></article>
-</div><small class="foot">时间均为北京时间 · 每 30 秒刷新本地状态 · 关闭网页后后台任务继续执行</small>
+</div></div><small class="foot">时间均为北京时间 · 每 30 秒刷新本地状态 · 关闭网页后后台任务继续执行</small>
 </section>
 </main>
+<dialog id="editor" aria-labelledby="editorTitle">
+<form id="editForm" novalidate>
+<div class="spread"><h2 id="editorTitle"></h2><button type="button" id="closeEdit" class="close" aria-label="关闭">×</button></div>
+<div id="editFields">
+<label for="alias">备注名 <small>选填</small></label>
+<input id="alias" maxlength="32" placeholder="例如 训练环境" autocomplete="off">
+<label for="instanceInput">实例 ID</label>
+<input id="instanceInput" maxlength="96" placeholder="I 开头，实例 ID 不能重复" autocomplete="off" autocapitalize="off" spellcheck="false">
+<label for="machineInput">机器 ID <small>选填</small></label>
+<input id="machineInput" maxlength="96" placeholder="MACH 开头，留空自动识别" autocomplete="off" autocapitalize="off" spellcheck="false">
+<label class="toggle"><input id="inQueue" type="checkbox">加入检测队列</label>
+</div>
+<p id="editSummary"></p>
+<div id="feedback" role="status"></div>
+<div class="row end"><button type="button" id="discard">取消</button><button id="saveEdit" class="primary">保存并核验</button></div>
+</form>
+</dialog>
 <dialog id="dialog"><form id="confirm"><h2 id="title"></h2><p id="details"></p><label id="prompt" for="word"></label><input id="word" required autocomplete="off"><div class="row"><button type="button" id="back">返回</button><button class="primary" id="accept">确认</button></div><small id="dialogNote" role="alert"></small></form></dialog>
 <div id="toast" role="status" hidden></div>
 </body></html>

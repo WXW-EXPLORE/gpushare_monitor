@@ -15,6 +15,8 @@ from werkzeug.exceptions import HTTPException
 import email_control
 import start_monitor as sm
 import web_actions as ops
+import instance_queue as registry
+from gpushare_monitor import target_configs, target_signature, legacy_signature
 from gpushare_monitor import AuthenticationError, ProbeError, load_state, send_mail
 
 PRIVATE = sm.ROOT / '.env.web'
@@ -172,15 +174,44 @@ def login():
 
 
 def snapshot():
-    machine = ops.target()
+    cfg = load_state(ops.CONFIG)
     state, grant = load_state(ops.STATE), load_state(sm.GRANT)
     running = ops.active(grant)
     blocked = ops.uncertain(grant)
     worker = ops.unit_state(sm.SERVICE)
     phase = grant.get('phase')
-    matched = all(grant.get(k) == v for k, v in machine.items())
-    return dict(model=machine['gpu_model'], count=machine['gpu_count'],
-                instance=machine['instance_id'], machine=machine['machine_id'],
+    configs = {c['target']['instance_id']: c for c in target_configs(cfg)}
+    records = []
+    matched = False
+    for row in registry.rows(cfg):
+        instance = row['instance_id']
+        item = configs.get(instance)
+        history = {}
+        if item:
+            table = state.get('target_states', {})
+            history = table.get(target_signature(item), table.get(legacy_signature(item), {}))
+            if not history and state.get('signature') in (target_signature(item), legacy_signature(item)):
+                history = state
+        issue = row.get('issue')
+        if history.get('binding_error') and history.get('last_check', '') >= row.get('checked_at',''):
+            issue = '账户未查到实例或机器绑定已变化，请重新核验。'
+        valid = not issue and bool(row.get('gpu_model'))
+        machine = registry.binding(row) if valid else None
+        locked = (running or blocked) and instance == grant.get('instance_id')
+        if instance == grant.get('instance_id') and row.get('gpu_model'):
+            matched = all(grant.get(k) == row.get(k) for k in registry.KEYS)
+        status = history.get('last_status')
+        records.append(dict(instance=instance, machine=row['machine_id'], model=row.get('gpu_model'),
+                            count=row.get('gpu_count'), label=registry.gpu_label(row), alias=row.get('alias',''),
+                            queued=row['queued'], locked=locked, issue=issue, valid=valid,
+                            stock=STATUS.get(status, '等待库存查询'), errors=history.get('errors',0),
+                            checked=history.get('last_check'), verified=row.get('checked_at'),
+                            version=ops.version(grant, machine) if machine else '',
+                            free=history.get('free_gpus') if status in ('available','unavailable') else None))
+    task = registry.find(cfg, grant.get('instance_id'))
+    return dict(records=records, revision=registry.revision(cfg),
+                taskId=grant.get('instance_id') if task and matched else None,
+                version=ops.version(grant, registry.binding(task)) if task and matched else '',
                 monitor=ops.unit_state(ops.MONITOR), paused=bool(state.get('paused')),
                 stock=STATUS.get(state.get('last_status'), '等待首次检查'),
                 free=state.get('free_gpus') if state.get('last_status') in ('available', 'unavailable') else None,
@@ -191,7 +222,7 @@ def snapshot():
                 when=grant.get('not_before'), price=grant.get('max_total_hourly_price_cny', '3'),
                 bound=grant.get('last_hourly_upper_bound_cny'), attempts=grant.get('start_attempts_used', 0),
                 last=grant.get('last_check'), readErrors=grant.get('read_errors', 0),
-                version=ops.version(grant, machine))
+                sequence=grant.get('authorization_sequence', 0))
 
 
 def local_action(data):
@@ -227,10 +258,15 @@ def api(op):
     if op == 'instance':
         limit('query', 6, 60)
         try:
-            machine = ops.target()
-            cfg = sm.selected_config(load_state(ops.CONFIG), machine)
+            cfg = load_state(ops.CONFIG)
+            row = registry.find(cfg, request.json.get('instance'))
+            if not row or row.get('issue'):
+                return jsonify(message='请先选择已核验实例。'), 409
+            machine = registry.binding(row)
             record = sm.CloudAPI(cfg).instance(machine['instance_id'])
-            sm.identity(record, machine)
+            if (record.get('machineId') != machine['machine_id'] or record.get('deleted') != 0
+                    or (record.get('machine') or {}).get('gpuName') != machine['gpu_model']):
+                raise ProbeError('binding mismatch')
             status = {'stop': '已关机', 'running': '运行中', 'starting': '开机中',
                       'stopping': '关机中'}.get(record.get('status'), '未知状态')
             return jsonify(status='操作进行中' if record.get('isPending') else status)
@@ -238,8 +274,11 @@ def api(op):
             return jsonify(message='实例接口认证失败，请更新 Token。'), 409
         except ProbeError:
             return jsonify(message='只读核验未通过，无法确定实例状态。'), 409
-    if op in ('arm', 'cancel', 'token'):
-        limit('actions', 8, 60)
+    if op in ('arm', 'cancel', 'token', 'save', 'delete'):
+        if op in ('save','delete'):
+            limit('edits', 30, 60)
+        else:
+            limit('actions', 8, 60)
         result = local_action({**request.json, 'action': op})
         return jsonify(result), 200 if result['ok'] else 409
     abort(404)

@@ -15,6 +15,7 @@ from unittest.mock import patch
 from werkzeug.serving import make_server
 
 import web_console as web
+from gpushare_monitor import target_signature
 import web_actions as ops
 import start_monitor as sm
 
@@ -39,7 +40,7 @@ def dashboard():
                        f'IMAP_PASSWORD=dummy\nCONTROL_SECRET={secrets.token_hex(32)}\n')
         env.chmod(0o600)
         state = root / 'state' / 'state.json'
-        ops.save_state(state, dict(last_status='available', free_gpus=1, errors=0,
+        ops.save_state(state, dict(signature=target_signature(config),last_status='available', free_gpus=1, errors=0,
                                    last_check=sm.utcnow().isoformat()))
         fixture = SimpleNamespace(code=None, calls=[], state=state, env=env)
         units = {ops.MONITOR: 'active', sm.SERVICE: 'inactive', sm.TIMER: 'inactive'}
@@ -60,9 +61,11 @@ def dashboard():
 
         class TestAPI:
             def __init__(self, cfg):
-                assert cfg['target']['instance_id'] == INSTANCE
+                assert cfg['source']['kind'] == 'gpushare_market'
 
             def instance(self, instance_id):
+                if instance_id == 'Imissing':
+                    raise sm.SafetyError('exact_instance_missing_or_duplicated')
                 return dict(instanceId=instance_id, machineId=MACHINE, unit=1,
                             machine=dict(gpuName='4090-48G', vmType='docker'), skuName='payg',
                             status='stop', isPending=0, payType='postpaid', deleted=0)
@@ -157,14 +160,14 @@ def exercise(browser, width):
             expect(el('#instance')).to_have_text(INSTANCE)
             for size in ([820, width] if width > 600 else [320, width]):
                 page.set_viewport_size(dict(width=size, height=840))
-                expect(el('.chevron')).to_be_visible()
+                expect(el('#timing + .chevron')).to_be_visible()
                 for selector in ['#machine', '#instance', '.stock', '.task']:
                     assert el(selector).evaluate('node => node.scrollWidth <= node.clientWidth'), selector
-                arrow = el('.chevron').bounding_box()
+                arrow = el('#timing + .chevron').bounding_box()
                 field = el('#timing').bounding_box()
                 gap = field['x'] + field['width'] - arrow['x'] - arrow['width']
                 assert 14 <= gap <= 20, gap
-                assert el('.chevron').evaluate('n => getComputedStyle(n).pointerEvents') == 'none'
+                assert el('#timing + .chevron').evaluate('n => getComputedStyle(n).pointerEvents') == 'none'
             el('#timing').select_option('later')
             capture('overview')
             el('#query').click()
@@ -180,12 +183,37 @@ def exercise(browser, width):
             assert 'dummy.browser.test' in fixture.env.read_text()
             assert fixture.env.stat().st_mode & 0o777 == 0o600
             assert fixture.calls == [('restart', ops.MONITOR)]
+            el('#add').click()
+            el('#instanceInput').fill('Imissing')
+            expect(el('#feedback')).to_contain_text('未保存')
+            expect(el('#savedCount')).to_have_text('0')
+            el('#saveEdit').click()
+            expect(el('#savedList .invalid')).to_contain_text('未查到')
+            expect(el('#queueCount')).to_have_text('1')
+            el('#addStart').click()
+            el('#alias').fill('共享机器')
+            el('#instanceInput').fill('Isecond')
+            el('#saveEdit').click()
+            expect(el('#choice')).to_have_value('Isecond')
+            expect(el('#queueCount')).to_have_text('2')
+            expect(el('#queueList .gpu').last).to_contain_text('48 GB')
+            capture('queue')
+            el('#queueList .move').last.click()
+            el('#saveEdit').click()
+            expect(el('#queueCount')).to_have_text('1')
+            page.reload()
+            expect(el('#savedCount')).to_have_text('2')
+            el('#savedList .invalid .remove').click()
+            el('#saveEdit').click()
+            expect(el('#savedCount')).to_have_text('1')
+            el('#choice').select_option('Isecond')
+            expect(el('#promotion')).to_contain_text('自动加入')
             el('#timing').select_option('later')
             el('#date').fill('2099-12-20T08:30')
             el('#cost').fill('2.95')
-            el('#plan button').click()
+            el('#review').click()
             expect(el('#details')).to_contain_text('2099-12-20 08:30')
-            for identifier in [MACHINE, INSTANCE]:
+            for identifier in [MACHINE, 'Isecond']:
                 expect(el('#details')).to_contain_text(identifier)
             assert el('#dialog').evaluate('n => n.scrollWidth <= n.clientWidth')
             capture('confirm')
@@ -195,6 +223,9 @@ def exercise(browser, width):
             submit('START')
             expect(el('#cancel')).to_be_visible()
             grant = ops.load_state(sm.GRANT)
+            assert grant['instance_id']=='Isecond'
+            expect(el('#queueCount')).to_have_text('2')
+            expect(el('#queueList .hold')).to_have_count(1)
             assert grant['not_before'] == '2099-12-20T00:30:00+00:00'
             assert grant['max_total_hourly_price_cny'] == '2.95'
             assert grant['max_successful_starts'] == 1
@@ -206,8 +237,10 @@ def exercise(browser, width):
             expect(el('#plan')).to_be_visible()
             assert not ops.active(ops.load_state(sm.GRANT))
             assert fixture.calls[-1] == ('stop', sm.SERVICE)
+            expect(el('#queueCount')).to_have_text('2')
+            el('#choice').select_option(INSTANCE)
             el('#timing').select_option('now')
-            el('#plan button').click()
+            el('#review').click()
             expect(el('#details')).to_contain_text('立即开始')
             submit('START')
             expect(el('#cancel')).to_be_visible()

@@ -44,6 +44,10 @@ class ProbeError(Exception):
     """A probe failure is UNKNOWN, never interpreted as out-of-stock."""
 
 
+class BindingError(ProbeError):
+    """An exact instance was missing, deleted or moved."""
+
+
 class NotListed(ProbeError):
     """A complete market scan did not list the target. NOT proof of zero idle GPUs."""
 
@@ -68,7 +72,9 @@ def path_value(root, path):
 
 def target_configs(cfg):
     """Expand the primary target and additive targets into isolated queries."""
-    primary = {k: v for k, v in cfg.items() if k != 'additional_targets'}
+    if cfg.get('queue_empty'):
+        return []
+    primary = {k: v for k, v in cfg.items() if k not in ('additional_targets', 'saved_instances')}
     extra = cfg.get('additional_targets', [])
     if not isinstance(extra, list) or not all(isinstance(t, dict) for t in extra):
         raise ValueError('additional_targets 必须是目标对象列表')
@@ -90,14 +96,18 @@ def target_configs(cfg):
         mode = target.get('match_mode', 'machine')
         identity = (mode, str(target.get('machine_id') if mode == 'machine'
                               else target.get('gpu_model')))
+        if target.get('instance_id'):
+            identity = ('instance', target['instance_id'])
         if identity in identities:
-            raise ValueError('监控目标重复，请勿重复添加同一机器或型号')
+            raise ValueError('监控目标重复，请勿重复添加同一实例或未绑定实例的目标')
         identities.append(identity)
     return configs
 
 
 def validate(cfg):
-    if 'additional_targets' in cfg:
+    if cfg.get('queue_empty') and cfg.get('additional_targets'):
+        raise ValueError('空队列与附加目标冲突')
+    if 'additional_targets' in cfg and not cfg.get('queue_empty'):
         for item in target_configs(cfg):
             validate(item)
         return
@@ -244,12 +254,12 @@ def inventory_instance(cfg, now):
         raise ProbeError('实例查询结果不完整')
     matches = [r for r in rows if isinstance(r, dict) and r.get('instanceId') == instance_id]
     if len(matches) != 1:
-        raise ProbeError('未找到唯一匹配的实例')
+        raise BindingError('未找到唯一匹配的实例')
     row = matches[0]
     machine = row.get('machine')
     if (row.get('deleted') != 0 or row.get('machineId') != target['machine_id']
             or not isinstance(machine, dict) or machine.get('gpuName') != target['gpu_model']):
-        raise ProbeError('实例已删除或与监控目标不符')
+        raise BindingError('实例已删除或与监控目标不符')
     pending = row.get('isPending')
     status = row.get('status')
     if type(pending) is not int or pending not in (0, 1):
@@ -601,10 +611,15 @@ def save_state(path, obj):
             os.unlink(tmp)
 
 
-def target_signature(cfg):
+def legacy_signature(cfg):
     t = cfg['target']
     return (f"{t.get('match_mode', 'machine')}:{t.get('machine_id', '')}:"
             f"{t['gpu_model']}:{t['gpu_count']}:{cfg['source']['url']}")
+
+
+def target_signature(cfg):
+    instance = cfg['target'].get('instance_id')
+    return legacy_signature(cfg) + (f':instance={instance}' if instance else '')
 
 
 def mark_unavailable(state):
@@ -648,6 +663,8 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
     now = now or datetime.now(timezone.utc).isoformat(timespec='seconds')
     result = dict(state)
     signature = target_signature(cfg)
+    if result.get('signature') == legacy_signature(cfg):
+        result['signature'] = signature
     if result.get('signature') != signature:
         # Do not discard IMAP watermark or pause state on first market cycle
         # or when changing the monitored GPU model.
@@ -658,9 +675,24 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
                   'errors': 0, **controls}
     result.pop('instance_status', None)
     try:
+        # Also recheck bindings occasionally when the host is not listed.
+        due = (cfg.get('queue_revision') and cfg['target'].get('instance_id')
+               and time.time() - result.get('binding_check_epoch', 0) >= 600)
+        instance = None
+        if due:
+            instance = inventory_instance(cfg, now)
+            result['binding_check_epoch'] = time.time()
+            result.pop('binding_error', None)
         data = probe(cfg['source'])
         available, free = evaluate(data, cfg)
-        instance = inventory_instance(cfg, now) if available else None
+        if available and instance is None:
+            instance = inventory_instance(cfg, now)
+            result['binding_check_epoch'] = time.time()
+            result.pop('binding_error', None)
+    except BindingError:
+        result.update(last_status='invalid' if cfg.get('queue_revision') else 'unknown', binding_error=True, last_check=now, errors=0)
+        result.pop('free_gpus', None)
+        return result, 'INVALID: instance unavailable or binding changed'
     except NotListed:
         result['errors'] = 0
         result['auth_failure_alerted'] = False
@@ -707,6 +739,8 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
             else:
                 hosts = 1
                 detail = '固定机器模式：' + str(target.get('machine_id', '未配置'))
+            if target.get('instance_id'):
+                detail += '\n绑定实例：' + target['instance_id']
             message = (f"GPUShare 云市场发现可租用的候选 GPU！\n\n"
                        f"GPU 型号：{target['gpu_model']}，单台需要 {target['gpu_count']} 张\n"
                        f"符合条件的机器数：{hosts}\n"
@@ -740,21 +774,34 @@ def cycle_many(cfg, state, probe=fetch_json, notify=send_mail, now=None):
     previous = state.get('target_states', {})
     current, messages = {}, []
     control_keys = {'paused', 'imap_uidvalidity', 'imap_last_uid', 'used_control_tokens'}
+    market_cache, sent, by_host = {}, set(), {}
+    def cached(source):
+        key = source['url']
+        if key not in market_cache:
+            market_cache[key] = probe(source)
+        return market_cache[key]
+
     for item in target_configs(cfg):
         key = target_signature(item)
-        old = dict(previous.get(key, {}))
-        if key not in previous and state.get('signature') == key:
+        host = item['target'].get('machine_id') or key
+        def once(subject, body):
+            if host not in sent:
+                notify(subject, body)
+                sent.add(host)
+        old = dict(previous.get(key, previous.get(legacy_signature(item), {})))
+        if not old and state.get('signature') in (key, legacy_signature(item)):
             # Migrate the old single-machine deduplication state without resetting it.
             old = {k: v for k, v in state.items()
                    if k not in control_keys and k != 'target_states'}
         try:
-            updated, message = cycle(item, old, probe=probe, notify=notify, now=now)
+            updated, message = cycle(item, old, probe=cached, notify=once, now=now)
         except (OSError, smtplib.SMTPException, RuntimeError) as error:
             # A failed notification must not suppress this target or skip the next one.
             updated = {**old, 'signature': key, 'last_status': 'notification_failed',
                        'last_check': now, 'errors': old.get('errors', 0) + 1}
             message = f'NOTIFICATION_FAILED: {type(error).__name__}'
         current[key] = updated
+        by_host[host] = max(by_host.get(host, 0), updated.get('free_gpus', 0))
         target = item['target']
         messages.append(f"{target['gpu_model']} {target.get('machine_id', 'any')}: {message}")
     result['target_states'] = current
@@ -763,8 +810,11 @@ def cycle_many(cfg, state, probe=fetch_json, notify=send_mail, now=None):
     result.pop('unavailable_streak', None)
     statuses = [s['last_status'] for s in current.values()]
     result['last_check'] = now
+    result['healthy_targets'] = sum(s in ('available','unavailable','not_listed') for s in statuses)
+    if not statuses:
+        result['last_status'] = 'empty'
     # Authentication alerts remain shared and are sent even if the other query succeeds.
-    for status in ('auth_failed', 'unknown', 'notification_failed', 'available', 'unavailable', 'not_listed'):
+    for status in ('auth_failed', 'unknown', 'notification_failed', 'available', 'unavailable', 'not_listed', 'invalid'):
         if status in statuses:
             result['last_status'] = status
             break
@@ -775,7 +825,7 @@ def cycle_many(cfg, state, probe=fetch_json, notify=send_mail, now=None):
         result.pop('free_gpus', None)
     else:
         result['auth_failure_alerted'] = False
-        result['free_gpus'] = sum(s.get('free_gpus', 0) for s in current.values())
+        result['free_gpus'] = sum(by_host.values())
     return result, ' | '.join(messages)
 
 
@@ -812,7 +862,7 @@ def health_mail_if_needed(state, notify=send_mail, now=None):
 def poll_delay(cfg, state, elapsed=0):
     """Schedule rounds 30–40 seconds apart, including normal processing time."""
     interval = cfg.get('poll_seconds', 30) + random.uniform(0, 10)
-    if state.get('last_status') in ('unknown', 'auth_failed'):
+    if state.get('last_status') in ('unknown', 'auth_failed') and not state.get('healthy_targets'):
         interval = max(interval, min(900, 60 * (2 ** min(state.get('errors', 1)-1, 4))))
     return max(1.0, interval - elapsed)
 
@@ -827,6 +877,14 @@ def process_lock(state_path):
         except BlockingIOError:
             raise RuntimeError('已有一个监控进程在运行') from None
         yield
+
+
+def wait_for_config(path, version, delay):
+    end = time.monotonic() + delay
+    while time.monotonic() < end:
+        if Path(path).stat().st_mtime_ns != version:
+            return
+        time.sleep(min(1, max(0, end - time.monotonic())))
 
 
 def main(argv=None):
@@ -908,6 +966,10 @@ def main(argv=None):
     with process_lock(args.state):
         while True:
             round_started = time.monotonic()
+            version = Path(args.config).stat().st_mtime_ns
+            cfg = load_state(args.config)
+            validate(cfg)
+            configs = target_configs(cfg)
             state = load_state(args.state)
             if args.command == 'monitor':
                 try:
@@ -936,8 +998,12 @@ def main(argv=None):
                 time.sleep(poll_delay(cfg, {}, time.monotonic() - round_started))
                 continue
             try:
-                if len(configs) > 1 or 'target_states' in state:
-                    state, msg = cycle_many(cfg, state)
+                if len(configs) != 1 or 'target_states' in state or 'queue_revision' in cfg:
+                    def notify_current(subject, body):
+                        if Path(args.config).stat().st_mtime_ns != version:
+                            raise RuntimeError('targets changed')
+                        send_mail(subject, body)
+                    state, msg = cycle_many(cfg, state, notify=notify_current)
                 else:
                     state, msg = cycle(cfg, state)
                 try:
@@ -953,7 +1019,7 @@ def main(argv=None):
             LOG.info('%s', msg)
             if args.command == 'once':
                 return 1 if state.get('last_status') in ('unknown', 'auth_failed', 'notification_failed') else 0
-            time.sleep(poll_delay(cfg, state, time.monotonic() - round_started))
+            wait_for_config(args.config, version, poll_delay(cfg, state, time.monotonic() - round_started))
 
 
 if __name__ == '__main__':

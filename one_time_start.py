@@ -151,6 +151,8 @@ def selected_config(cfg, grant):
                and c['target'].get('machine_id') == grant['machine_id']
                and c['target']['gpu_model'] == grant['gpu_model']
                and c['target']['gpu_count'] == grant['gpu_count']]
+    if len(matches) > 1:
+        matches = [c for c in matches if c['target'].get('instance_id') == grant.get('instance_id')]
     if len(matches) != 1 or matches[0]['source'].get('kind') != 'gpushare_market':
         raise SafetyError('authorized_target_not_in_monitor_config')
     # Several instances can share a host. Keep read-only reconciliation and
