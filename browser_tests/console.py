@@ -91,6 +91,7 @@ def dashboard():
         stub(ops, 'control', control)
         stub(ops, 'subprocess', SimpleNamespace(run=lambda *a, **kw: SimpleNamespace(returncode=0)))
         stub(sm, 'CloudAPI', TestAPI)
+        stub(ops.registry.worker, 'CloudAPI', TestAPI)
         stub(ops.tokens, 'fetch_json', lambda *args: {})
         stub(ops.tokens, 'inventory_instance', lambda *args: None)
         stub(web, 'send_mail', deliver)

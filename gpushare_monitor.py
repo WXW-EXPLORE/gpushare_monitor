@@ -674,6 +674,8 @@ def cycle(cfg, state, probe=fetch_json, notify=send_mail, now=None):
         result = {'signature': signature, 'alerted': False, 'unavailable_streak': 0,
                   'errors': 0, **controls}
     result.pop('instance_status', None)
+    if result.get('binding_error'):
+        result.pop('binding_check_epoch', None)
     try:
         # Also recheck bindings occasionally when the host is not listed.
         due = (cfg.get('queue_revision') and cfg['target'].get('instance_id')

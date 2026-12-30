@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 import warnings
 
 from gpushare_monitor import (
-    AuthenticationError, ProbeError, fetch_json, inventory_instance, target_configs, validate,
+    AuthenticationError, BindingError, ProbeError, fetch_json, inventory_instance, target_configs, validate,
 )
 
 KEY = 'GPUSHARE_READ_AUTHORIZATION'
@@ -123,15 +123,32 @@ def update(env_path, config_path, authorization):
     previous = os.environ.get(KEY)
     try:
         os.environ[KEY] = authorization
-        for item in target_configs(cfg):
-            fetch_json(item['source'])
-            if item['target'].get('instance_id'):
-                try:
+        items = target_configs(cfg)
+        markets = set()
+        checked, stale = 0, 0
+        for item in items or [cfg]:
+            url = item['source']['url']
+            if url not in markets:
+                fetch_json(item['source'])
+                markets.add(url)
+            try:
+                if not items:
+                    # Even with no active instances require an authenticated read.
+                    from one_time_start import CloudAPI
+                    body = CloudAPI(item).read('/app/api/instance/list', {'pn': 1, 'ps': 1})
+                    if not isinstance(body.get('list'), list):
+                        raise InstanceReadError()
+                elif item['target'].get('instance_id'):
                     inventory_instance(item, datetime.now(timezone.utc).isoformat())
-                except AuthenticationError as exc:
-                    raise InstanceAuthError() from exc.__cause__
-                except ProbeError as exc:
-                    raise InstanceReadError() from exc.__cause__
+                    checked += 1
+            except AuthenticationError as exc:
+                raise InstanceAuthError() from exc.__cause__
+            except BindingError:
+                stale += 1
+            except ProbeError as exc:
+                raise InstanceReadError() from exc.__cause__
+        if stale and not checked:
+            raise InstanceReadError()
     finally:
         if previous is None:
             os.environ.pop(KEY, None)
