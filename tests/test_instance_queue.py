@@ -181,3 +181,13 @@ class QueueTests(unittest.TestCase):
             read.side_effect=[monitor.BindingError(),monitor.InventoryInstance('running')]
             tokens.update(ops.ENV,ops.CONFIG,'verified')
             self.assertIn('Bearer verified',ops.ENV.read_text())
+
+    def test_outage_allows_removal_but_never_new_enrollment(self):
+        with patch.object(worker.CloudAPI, 'instance', side_effect=monitor.AuthenticationError()):
+            self.save('Ifirst','Ifirst','0','MACHdemo')
+            row=registry.find(self.cfg(),'Ifirst')
+            self.assertFalse(row['queued'])
+            self.assertIn('issue', row)
+            self.assertRaises(ops.Refused,self.save,'Iother')
+        self.save('Ifirst','Ifirst','1','MACHdemo')
+        self.assertNotIn('issue',registry.find(self.cfg(),'Ifirst'))

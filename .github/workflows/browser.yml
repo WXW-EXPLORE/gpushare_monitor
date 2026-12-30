@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   browser:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-latest
     timeout-minutes: 12
     strategy:
       fail-fast: false

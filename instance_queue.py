@@ -6,7 +6,7 @@ import secrets
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import one_time_start as worker
-from gpushare_monitor import validate
+from gpushare_monitor import ProbeError, validate
 
 
 class InvalidBinding(ValueError):
@@ -145,15 +145,19 @@ def edit(cfg, data):
         raise InvalidBinding('请核对备注和分区。')
     queued = data['queued'] == '1'
     same = old and previous == instance and old.get('machine_id') == machine
-    if same and not queued and old['queued']:
-        row = dict(old, queued=False, alias=data['alias'].strip())
-        return replace(cfg, previous, row), '已移出检测队列，保留在未监控分区。'
     try:
         row = verify(cfg, instance, machine)
+    except ProbeError:
+        if not (same and not queued and old['queued']):
+            raise
+        # An outage must not prevent stopping checks on an existing instance.
+        row = dict(old, queued=False, alias=data['alias'].strip(),
+                   issue='暂时无法连接或认证，请更新 Token 后重新核验。')
+        return replace(cfg, previous, row), '已移出检测队列，暂未通过核验。'
     except InvalidBinding as exc:
         if old and not same and not old.get('issue'):
             raise
-        row = dict(instance_id=instance, machine_id=machine, issue=str(exc))
+        row = dict(old if same else {}, instance_id=instance, machine_id=machine, issue=str(exc))
         queued = False
     row.update(queued=queued, alias=data['alias'].strip())
     msg = ('绑定未通过，已放入未监控分区。' + row['issue'] if row.get('issue') else
