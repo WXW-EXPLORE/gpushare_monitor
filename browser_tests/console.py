@@ -163,6 +163,13 @@ def exercise(browser, width):
             for name in ['launch', 'tokenDialog', 'history', 'liveSummary']:
                 expect(el('#'+name)).to_be_hidden()
             capture('overview')
+            stock = ops.load_state(fixture.state)
+            ops.save_state(fixture.state, dict(stock, last_status='not_listed'))
+            el('#refresh').click()
+            expect(el('#freeTotal')).to_have_text('未列出')
+            ops.save_state(fixture.state, stock)
+            el('#refresh').click()
+            expect(el('#freeTotal')).to_have_text('1 张')
             el('#historyBtn').click()
             expect(el('#historyRows')).to_contain_text('还没有')
             el('#closeHistory').click()
@@ -284,6 +291,7 @@ def exercise(browser, width):
                 demo = dict(grant, phase='succeeded', authorization_consumed=True,
                             authorization_id=f'demo{i}', instance_id=INSTANCE,
                             armed_at=f'2024-01-0{i+1}T08:00:00+08:00',
+                            not_before=f'2024-01-0{i+1}T09:00:00+08:00', start_attempts_used=1,
                             confirmed_running_at=f'2024-01-0{i+1}T09:01:02+08:00')
                 ops.save_state(sm.GRANT.parent / 'authorization-history' / f'demo{i}.json', demo)
             el('#historyBtn').click()

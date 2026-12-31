@@ -237,7 +237,8 @@ def snapshot():
         records.append(dict(instance=instance, machine=row['machine_id'], model=row.get('gpu_model'),
                             count=row.get('gpu_count'), label=registry.gpu_label(row), alias=row.get('alias',''),
                             queued=row['queued'], locked=locked, issue=issue, valid=valid,
-                            stock=STATUS.get(status, '等待库存查询'), errors=history.get('errors',0),
+                            stock=STATUS.get(status, '等待库存查询'), notListed=status == 'not_listed',
+                            errors=history.get('errors',0),
                             checked=history.get('last_check'), verified=row.get('checked_at'),
                             version=ops.version(grant, machine) if machine else '',
                             free=history.get('free_gpus') if status in ('available','unavailable') else None))

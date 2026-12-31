@@ -80,12 +80,13 @@ dd{margin:0;min-width:0}
 .reply{margin:0;padding:9px 12px;background:#f1f7f6;border-radius:8px}
 .reply:empty,.foot:empty{display:none}
 .empty{padding:34px 8px;text-align:center;color:var(--muted);font-size:14px}
-.foot{text-align:center;font-size:13px;color:#65797d}
+.foot{text-wrap:balance;text-align:center;font-size:13px;color:#65797d}
 
 /* Forms and dialogs */
 dialog{width:min(500px,94vw);max-height:91dvh;overflow:auto;box-shadow:0 22px 80px #0e2d3830}
 dialog::backdrop{background:#041f2b70}
-dialog:modal dialog::backdrop{background:#041f2b38}
+html:has(dialog[open]){overflow:hidden}
+dialog{overscroll-behavior:contain}
 dialog h2{font-size:20px}
 dialog .close{padding:0;border:0;background:none;min-height:34px;width:34px;font-size:25px;line-height:1;color:var(--muted)}
 dialog .close:hover{background:#edf4f2}
@@ -136,6 +137,7 @@ dialog p{font-size:14px;overflow-wrap:anywhere}
 
 /* History is fetched only on demand. */
 #history{width:min(810px,95vw)}
+#history>.spread:first-child{position:sticky;top:-24px;z-index:1;padding:12px 0;margin:-12px 0;background:white}
 #historyFilter{flex-wrap:wrap;margin-top:12px;row-gap:0}
 #historyRows{border-top:1px solid var(--line)}
 .history-item{border-bottom:1px solid var(--line)}
@@ -188,6 +190,7 @@ dialog p{font-size:14px;overflow-wrap:anywhere}
   .task-foot{flex-direction:column;align-items:stretch}
   .task-foot .danger{width:100%}
   .history-time{font-size:12px}
+  #history>.spread:first-child{top:-18px}
   #historyFilter{gap:0 14px}
   #historyFilter button{min-height:34px;padding:6px 0}
   .history-detail{font-size:13px;padding:10px}

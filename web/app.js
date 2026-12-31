@@ -344,7 +344,9 @@ function display(s) {
   }
   const partial=queue.some(r=>!hosts.has(r.machine));
   const free=[...hosts.values()].reduce((sum,n)=>sum+n,0);
-  put('freeTotal',!hosts.size || (partial && !free)?'—':(partial?'≥ ':'')+free+' 张');
+  const unlisted=state==='监控中' && queue.every(r=>r.notListed && !stale(r.checked));
+  const total=hosts.size && (!partial || free) ? (partial?'≥ ':'')+free+' 张' : '—';
+  put('freeTotal',unlisted?'未列出':total);
   const taskStatus=s.blocked?'等待确认':s.active?'已授权':waiting?'服务未就绪':'暂无任务';
   put('taskState',taskStatus);
   $('liveSummary').hidden=!live;
