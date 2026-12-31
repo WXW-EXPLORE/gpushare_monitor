@@ -154,3 +154,32 @@ dialog{max-height:92dvh;overflow-y:auto}
   .taskStatus dl { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
   .taskStatus dt, .taskStatus dd { min-width: 0; overflow-wrap: anywhere; }
 }
+
+/* Wrap the selected label. The native picker still handles touch and keyboard input. */
+.instance-picker {
+  border: 1px solid #c9d7d7;
+  border-radius: 9px;
+  background: white;
+}
+.instance-picker:focus-within { outline: 3px solid #79c7b3; outline-offset: 2px; }
+#choiceText {
+  padding: 11px 42px 11px 13px;
+  min-height: 46px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.instance-picker #choice {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  contain: paint;
+}
+@media (forced-colors: active) {
+  .instance-picker .chevron { display: block; border-color: ButtonText; }
+  .instance-picker:focus-within { outline-color: Highlight; }
+}

@@ -159,10 +159,11 @@ def exercise(browser, width):
             expect(el('#stock')).to_contain_text('1 张空闲')
             expect(el('#machine')).to_have_text(MACHINE)
             expect(el('#instance')).to_have_text(INSTANCE)
+            expect(el('#choiceText')).to_contain_text(INSTANCE)
             for size in ([820, width] if width > 600 else [320, width]):
                 page.set_viewport_size(dict(width=size, height=840))
                 expect(el('#timing + .chevron')).to_be_visible()
-                for selector in ['#machine', '#instance', '.stock', '.task']:
+                for selector in ['#machine', '#instance', '#choiceText', '.stock', '.task']:
                     bounds = el(selector).evaluate("""node => {
                         const right = node.getBoundingClientRect().right;
                         const outside = [...node.querySelectorAll('*')].filter(n =>
@@ -172,6 +173,9 @@ def exercise(browser, width):
                     }""")
                     if bounds[0] > bounds[1]:
                         page.screenshot(path=SCREENS / f'{size}-overflow.png', full_page=True)
+                        print(el(selector).evaluate('''node => [...node.querySelectorAll('*')]
+                            .filter(e => e.scrollWidth > e.clientWidth && e.clientWidth > 0)
+                            .map(e => [e.id || e.className || e.tagName,e.scrollWidth,e.clientWidth])'''))
                     assert bounds[0] <= bounds[1], (size, selector, bounds)
                 arrow = el('#timing + .chevron').bounding_box()
                 field = el('#timing').bounding_box()

@@ -20,7 +20,7 @@ function signOut(){
   $('editor').close();
   $('editForm').reset();
   replies.clear();
-  for(const id of ['queueList','savedList','choice','selection','taskTarget','details','editSummary']) put(id,'');
+  for(const id of ['queueList','savedList','choice','choiceText','selection','taskTarget','details','editSummary']) put(id,'');
   $('dashboard').hidden = true;
   $('logout').hidden = true;
   $('login').hidden = false;
@@ -164,6 +164,7 @@ function makeRecord(r,index){
 const replies=new Map();
 function changeSelection(){
   const r=recordById($('choice').value);
+  put('choiceText',r ? $('choice').selectedOptions[0].textContent : '暂无可选实例');
   $('selection').replaceChildren();
   $('review').disabled=!r || !r.valid || r.count!==1;
   if(r){
