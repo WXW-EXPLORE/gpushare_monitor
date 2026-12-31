@@ -134,3 +134,23 @@ dialog{max-height:92dvh;overflow-y:auto}
   .fields{gap:0;grid-template-columns:1fr}
   .records{margin-top:12px}
 }
+
+/* Keep native controls and long identifiers inside narrow WebKit cards. */
+.task .spread { flex-wrap: wrap; }
+.task #selection .id, #taskTarget, #details, .identifiers dd {
+  white-space: normal;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+#details { white-space: pre-line; }
+#plan, .select-wrap, .fields > div, #schedule {
+  min-width: 0;
+  max-width: 100%;
+}
+.select-wrap { display: grid; grid-template-columns: minmax(0, 1fr); }
+.select-wrap select, #date, #cost { max-width: 100%; min-width: 0; }
+@media (max-width: 560px) {
+  .fields { grid-template-columns: minmax(0, 1fr); }
+  .taskStatus dl { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+  .taskStatus dt, .taskStatus dd { min-width: 0; overflow-wrap: anywhere; }
+}

@@ -163,7 +163,16 @@ def exercise(browser, width):
                 page.set_viewport_size(dict(width=size, height=840))
                 expect(el('#timing + .chevron')).to_be_visible()
                 for selector in ['#machine', '#instance', '.stock', '.task']:
-                    assert el(selector).evaluate('node => node.scrollWidth <= node.clientWidth'), selector
+                    bounds = el(selector).evaluate("""node => {
+                        const right = node.getBoundingClientRect().right;
+                        const outside = [...node.querySelectorAll('*')].filter(n =>
+                            n.getBoundingClientRect().right > right + 0.1);
+                        return [node.scrollWidth, node.clientWidth,
+                                outside.map(n => n.id || n.className || n.tagName)];
+                    }""")
+                    if bounds[0] > bounds[1]:
+                        page.screenshot(path=SCREENS / f'{size}-overflow.png', full_page=True)
+                    assert bounds[0] <= bounds[1], (size, selector, bounds)
                 arrow = el('#timing + .chevron').bounding_box()
                 field = el('#timing').bounding_box()
                 gap = field['x'] + field['width'] - arrow['x'] - arrow['width']
