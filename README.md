@@ -2,7 +2,7 @@
 
 当一台机器有足够的空闲 GPU 可租时，程序会发邮件，列出型号、地区、机器 ID、空闲数量和控制台入口。可以监控某个型号的全部机器，也可以只盯住已有实例所在的机器。
 
-**默认只读。** 日常监控不会登录、开机或产生租用费用。可选的[一次性开机工具](AUTO_START.md)需要单独安装并在终端输入 `START` 授权，开机后会产生费用。
+**默认只读。** 日常监控不会登录、开机或产生租用费用。可选的[一次性开机工具](AUTO_START.md)需要单独安装并在终端或网页输入 `START` 授权，开机后会产生费用。
 
 ## 功能一览
 
@@ -16,10 +16,11 @@
 | 异常告警 | 认证被拒绝时立即尝试提醒。其他查询连续失败 5 次后告警。相同故障持续期间每 6 小时最多提醒一次，查询失败不算缺货 |
 | 后台运行 | systemd 支持开机自启、异常重启和日志。去重、暂停状态和邮件处理进度保存在本机 |
 | 可选的一次性开机 | 按北京时间、每小时总费用上限、可租库存、实例状态和存储条件检查。确认开机后授权失效并发邮件 |
+| 可选的[网页监控台](WEB.md) | 绑定邮箱验证码登录，查看检测状态、维护实例队列、更新 Token、授权或取消一次性开机、查看开机历史 |
 
 ## 快速开始
 
-需要 Linux、Python 3.10+ 和能通过 SMTP 发信的邮箱。只使用 Python 标准库，无需 Docker 或新增公网端口。以下命令在项目根目录运行。
+需要 Linux、Python 3.10+ 和能通过 SMTP 发信的邮箱。命令行监控只使用 Python 标准库，无需 Docker 或新增公网端口。可选网页端另需安装 [Web 依赖](requirements-web.txt)。以下命令在项目根目录运行。
 
 ### 1. 选择监控范围
 
@@ -102,7 +103,9 @@ sudo systemctl enable --now gpushare-monitor.service
 | 停止 / 启动库存服务 | `sudo systemctl stop gpushare-monitor.service` / `sudo systemctl start gpushare-monitor.service` |
 | 停止并取消自启 | `sudo systemctl disable --now gpushare-monitor.service` |
 
-更新工具先验证各目标的只读市场请求，成功后原子替换 `.env` 并尝试重启库存服务。验证失败会保留原配置。停止服务会同时停止邮件监听，独立开机任务需另行取消。
+运行 `python3 update_token.py`，看到隐藏输入提示后再粘贴。可输入完整的单行 `Authorization: Bearer …`、请求头的值或纯 Token。保留所有英文句点及后缀。请勿粘贴整组请求头、cURL 命令或把凭据放在命令行参数中。
+
+更新工具会先只读验证每个目标的市场查询。配置了 `instance_id` 时，还会核验该实例。全部通过后才原子替换 `.env` 并尝试重启库存服务。输入格式错误、认证被拒绝、网络或保存失败时会分别提示，旧配置保持不变。停止库存服务会同时停止邮件监听，独立开机任务需另行取消。
 
 ## 邮件暂停与恢复
 
@@ -123,4 +126,8 @@ sudo systemctl enable --now gpushare-monitor.service
 | 跟随任务，认证失效时进入 Token 更新提示 | `python3 start_monitor.py watch` |
 | 取消未提交的开机任务 | `python3 start_monitor.py cancel` |
 
-**分享项目时**只分享源码和示例模板。`.env`、`config.json`、`state/`、本地服务文件、日志和邮件可能含有凭据或账户信息。需要打包当前提交时，可运行 `git archive --format=zip --output=../gpushare-monitor.zip HEAD`，避免直接压缩整个工作目录。
+## 可选的网页监控台
+
+按[网页使用和部署说明](WEB.md)配置。首页展示监控状态和实例队列。点击顶部按钮可更新 Token、设置自动开机或查看已结束的授权记录。添加实例后需保存并核验，绑定失败的记录不会阻塞其他有效目标。网页和命令行共享后台状态，关闭网页不影响任务。
+
+**分享项目时**只分享源码和示例模板。`.env`、`.env.web`、`config.json`、`state/`、本地服务文件、日志和邮件可能含有凭据或账户信息。需要打包当前提交时，可运行 `git archive --format=zip --output=../gpushare-monitor.zip HEAD`，避免直接压缩整个工作目录。

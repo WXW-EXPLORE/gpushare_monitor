@@ -1,0 +1,18 @@
+[Unit]
+Description=GPUShare local action
+
+[Service]
+User=YOUR_LINUX_USER
+Group=YOUR_LINUX_GROUP
+WorkingDirectory=/path/to/gpushare_monitor
+ExecStart=/usr/bin/python3 -B /path/to/gpushare_monitor/web_actions.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+ProtectSystem=full
+RuntimeMaxSec=150
+MemoryMax=96M
+TasksMax=16

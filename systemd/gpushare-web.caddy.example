@@ -1,0 +1,11 @@
+    # BEGIN GPUShare dashboard
+    redir /gpushare-monitor /gpushare-monitor/ 308
+    handle /gpushare-monitor/* {
+        request_body {
+            max_size 16KB
+        }
+        reverse_proxy unix//run/gpushare-web.sock {
+            header_up -Authorization
+        }
+    }
+    # END GPUShare dashboard

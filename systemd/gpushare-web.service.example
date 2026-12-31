@@ -1,0 +1,30 @@
+[Unit]
+Description=GPUShare private dashboard
+Requires=gpushare-web.socket gpushare-web-action.socket
+After=gpushare-web.socket gpushare-web-action.socket network.target
+
+[Service]
+User=YOUR_LINUX_USER
+Group=YOUR_LINUX_GROUP
+WorkingDirectory=/path/to/gpushare_monitor
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/path/to/gpushare_monitor/.venv-web/bin/gunicorn --no-control-socket --workers 1 --worker-class sync --timeout 155 --bind unix:/run/gpushare-web.sock web_console:app
+Restart=on-failure
+RestartSec=4
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=128M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

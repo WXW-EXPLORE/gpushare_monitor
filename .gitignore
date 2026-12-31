@@ -20,3 +20,15 @@ tests/__pycache__/
 DEPLOYMENT.md
 systemd/*.service
 systemd/*.timer
+
+.venv-web/
+systemd/*.socket
+systemd/*.caddy
+screenshots/
+playwright-report/
+test-results/
+*.har
+*.eml
+*.pem
+*.key
+*.p12

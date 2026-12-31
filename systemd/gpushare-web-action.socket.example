@@ -1,0 +1,13 @@
+[Unit]
+Description=GPUShare local action socket
+
+[Socket]
+ListenStream=/run/gpushare-web-action.sock
+SocketUser=YOUR_LINUX_USER
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

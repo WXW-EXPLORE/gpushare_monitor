@@ -151,8 +151,16 @@ def selected_config(cfg, grant):
                and c['target'].get('machine_id') == grant['machine_id']
                and c['target']['gpu_model'] == grant['gpu_model']
                and c['target']['gpu_count'] == grant['gpu_count']]
+    if len(matches) > 1:
+        matches = [c for c in matches if c['target'].get('instance_id') == grant.get('instance_id')]
     if len(matches) != 1 or matches[0]['source'].get('kind') != 'gpushare_market':
         raise SafetyError('authorized_target_not_in_monitor_config')
+    # Several instances can share a host. Keep read-only reconciliation and
+    # completed notifications possible after switching the bound instance.
+    bound_id = matches[0]['target'].get('instance_id')
+    if (bound_id and bound_id != grant.get('instance_id')
+            and not grant.get('pending_request') and not grant.get('authorization_consumed')):
+        raise SafetyError('开机计划的实例 ID 与监控目标不一致，已阻止开机')
     return matches[0]
 
 

@@ -4,7 +4,7 @@
 
 ## 安装后台服务
 
-先按 README 配好 `.env`、`config.json` 和邮件，完成只读检查。监控目标必须使用 `machine` 模式，机器、型号和卡数与开机计划一致。执行器通过实例 ID 再核对目标。
+先按 README 配好 `.env`、`config.json` 和邮件，完成只读检查。监控目标必须使用 `machine` 模式，机器、型号和卡数与开机计划一致。如果目标配置了 `instance_id`，开机计划也必须使用该实例 ID。同一台机器上的其他实例不会通过开机检查。
 
 复制[开机服务模板](systemd/gpushare-one-time-start.service.example)，与库存服务一样替换用户、组、项目目录和 Python 路径。两项服务共用本地配置和 `state/` 目录。
 

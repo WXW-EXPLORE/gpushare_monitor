@@ -1,0 +1,12 @@
+[Unit]
+Description=GPUShare dashboard private Caddy socket
+
+[Socket]
+ListenStream=/run/gpushare-web.sock
+SocketUser=YOUR_LINUX_USER
+SocketGroup=caddy
+SocketMode=0660
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target
