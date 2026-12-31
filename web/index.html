@@ -7,7 +7,7 @@
 </head>
 <body>
 <header><nav><div class="brand"><img src="mark.svg" alt="">GPUShare<span>监控台</span></div>
-<div class="row"><span class="quiet" id="clock">北京时间 · UTC+8</span><button class="plain" id="logout" hidden>退出登录</button></div></nav></header>
+<div class="row"><span class="quiet" id="clock">北京时间 · UTC+8</span><button id="refresh" hidden>刷新状态</button><button class="plain" id="logout" hidden>退出登录</button></div></nav></header>
 <main>
 <section id="login" hidden>
 <div class="cover">
@@ -42,46 +42,97 @@
 <small id="loginNote" role="status">验证码在 5 分钟内有效，仅可使用一次。</small>
 </form></section>
 <section id="dashboard" hidden>
-<div class="spread intro">
-  <div><div class="tag">GPU MONITOR</div><h1>实例与监控</h1></div>
-  <div class="row"><button id="refresh">刷新状态</button><button id="add" class="primary">＋ 添加实例</button></div>
-</div>
-<div id="warning" hidden role="alert"></div>
-<div class="cards">
-<div class="column">
-  <article class="stock">
-    <div class="spread"><h2>检测队列 <span id="queueCount" class="counter"></span></h2><b id="monitor"></b></div>
-    <div class="spread subline"><small id="heartbeat"></small><button class="plain" id="mail"></button></div>
+  <div class="spread toolbar">
+    <h1>监控概览</h1>
+    <div class="row commands">
+      <button id="tokenBtn" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="5"/><path d="m11.6 11.4 9-9M16 7l3 3m0-6 3 3"/></svg>更新 Token</button>
+      <button id="startBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v9M6.5 5a9 9 0 1 0 11 0"/></svg>自动开机</button>
+      <button id="historyBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v5h5M3.7 8.5a9 9 0 1 1-.2 6M12 7v5l3 2"/></svg>开机历史</button>
+    </div>
+  </div>
+  <div id="warning" hidden role="alert"></div>
+  <section class="overview" aria-label="检测状态">
+    <div class="pulse"><h2 id="monitor"></h2><p id="heartbeat"></p></div>
+    <div class="metric"><span>监控实例</span><strong id="instancesTotal"></strong></div>
+    <div class="metric"><span>可租空闲 GPU</span><strong id="freeTotal"></strong></div>
+    <div class="metric"><span>自动开机</span><strong id="taskState"></strong></div>
+  </section>
+  <button id="liveSummary" hidden></button>
+  <article class="panel stock">
+    <div class="spread section-bar">
+      <div class="section-title"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.1M7 16.5h.1"/></svg><h2>实例管理</h2></div>
+      <button id="add" class="soft">＋ 添加实例</button>
+    </div>
+    <div class="spread list-tools">
+      <div class="switches" role="group" aria-label="实例分区">
+        <button id="queueTab" aria-pressed="true" aria-controls="queueList">检测队列 <span id="queueCount"></span></button>
+        <button id="savedTab" aria-pressed="false" aria-controls="savedList">未监控 <span id="savedCount"></span></button>
+      </div>
+      <button class="plain" id="mail"></button>
+      <button class="plain" id="addSaved" hidden>＋ 添加到未监控</button>
+    </div>
     <div id="queueList" class="records"></div>
+    <div id="savedList" class="records" hidden></div>
   </article>
-  <article class="library">
-    <div class="spread"><h2>未监控 <span id="savedCount" class="counter"></span></h2><button class="plain" id="addSaved">＋ 添加到此处</button></div>
-    <div id="savedList" class="records"></div>
-  </article>
-</div>
-<div class="column">
-<article class="task"><div class="spread"><h2>一次性自动开机</h2><b id="worker"></b></div>
-<div class="taskStatus"><div id="taskLabel"></div><div id="taskTarget"></div>
-<h3 id="phase"></h3><dl>
-<dt>开始时间</dt><dd id="when"></dd><dt>总费用上限</dt><dd id="price"></dd><dt>最近费用估算</dt><dd id="bound"></dd><dt>最近任务检查</dt><dd id="last"></dd><dt>开机请求 / 连续读错</dt><dd id="attempts"></dd></dl>
-</div><p id="taskHint"></p>
-<button class="danger" id="cancel" hidden>取消开机授权</button>
-<form id="plan" hidden>
-<div class="spread pick"><label for="choice">开机实例</label><button id="addStart" class="plain" type="button">＋ 新增实例</button></div>
-<div class="select-wrap instance-picker"><span id="choiceText" aria-hidden="true"></span><select id="choice" required></select><span class="chevron" aria-hidden="true"></span></div>
-<div id="selection"></div>
-<p id="promotion"></p>
-<div class="fields"><div><label for="timing">开始检查</label><div class="select-wrap"><select id="timing"><option value="now">立即开始</option><option value="later">指定北京时间</option></select><span class="chevron" aria-hidden="true"></span></div></div>
-<div><label for="cost">总价上限（元/小时）</label><input id="cost" type="number" required min="0.01" max="9999.99" step=".01" value="3"></div></div>
-<div id="schedule" hidden><label for="date">开始时间（北京时间）</label><input type="datetime-local" id="date"></div>
-<button id="review" class="primary wide">核对开机条件</button>
-</form>
-</article>
-<article class="token"><div><h2>更新 Token</h2><p>粘贴最新的完整 Authorization，保留点号及其后全部内容。只读验证市场和实例，成功后自动重启库存服务，保留开机任务。</p></div>
-<form id="update"><label for="token">新 Token</label><div class="row"><input type="password" id="token" required maxlength="12000" spellcheck="false" autocomplete="off" placeholder="Bearer …"><button class="primary">验证并更新</button></div></form></article>
-</div></div><small class="foot">时间均为北京时间 · 每 30 秒刷新本地状态 · 关闭网页后后台任务继续执行</small>
+  <small class="foot">所有时间均为北京时间 · 每 30 秒刷新 · 关闭页面后任务继续运行</small>
 </section>
 </main>
+<dialog id="tokenDialog" class="token" aria-labelledby="tokenTitle">
+  <div class="spread"><h2 id="tokenTitle">更新 Token</h2><button type="button" class="close" id="closeToken" aria-label="关闭">×</button></div>
+  <p>粘贴 GPUShare 最新请求中完整的 Authorization，保留点号和后缀。通过验证后自动生效，已授权的任务不变。</p>
+  <label for="token">新 Token</label>
+    <form id="update">
+      <input type="password" id="token" aria-label="新的 Token" required maxlength="12000" spellcheck="false" autocomplete="off" placeholder="粘贴新的 Token 或 Bearer 凭据">
+      <button class="primary">验证并更新</button>
+    </form>
+  <p id="tokenNote" role="status"></p>
+</dialog>
+<dialog class="task" id="launch" aria-labelledby="launchTitle">
+  <div class="spread"><div class="section-title"><h2 id="launchTitle">自动开机</h2><span id="worker" class="status"></span></div><button type="button" class="close" id="closeLaunch" aria-label="关闭">×</button></div>
+    <section id="liveTask" hidden>
+      <div class="current-task"><h3 id="phase"></h3><p id="taskTarget"></p></div>
+      <dl class="facts">
+        <div><dt>开始检查时间</dt><dd id="when"></dd></div>
+        <div><dt>每小时费用上限</dt><dd id="price"></dd></div>
+        <div><dt>最近一次检查</dt><dd id="last"></dd></div>
+        <div><dt>已发出开机请求</dt><dd id="attempts"></dd></div>
+      </dl>
+      <div class="spread task-foot"><p id="progress"></p><button class="danger" id="cancel" hidden>取消开机授权</button></div>
+    </section>
+    <p id="finishing" hidden>开机服务正在结束上一项任务，完成后可新建授权。</p>
+    <form id="plan" autocomplete="off" hidden>
+      <div class="plan-grid">
+        <div>
+          <div class="spread pick"><label for="choice">开机实例</label><button id="addStart" class="plain" type="button">＋ 新增实例</button></div>
+          <div class="select-wrap instance-picker"><span id="choiceText" aria-hidden="true">请选择实例</span><select id="choice" required></select><span class="chevron" aria-hidden="true"></span></div>
+        </div>
+        <div>
+          <label for="timing">开始检测</label>
+          <div class="select-wrap"><select id="timing" required><option value="" selected disabled>请选择时间</option><option value="now">立即开始</option><option value="later">指定北京时间</option></select><span class="chevron" aria-hidden="true"></span></div>
+        </div>
+        <div>
+          <label for="cost">费用上限</label>
+          <div class="money"><input id="cost" type="number" inputmode="decimal" required min="0.01" max="9999.99" step=".01" placeholder="请输入金额" aria-describedby="unit"><span id="unit">元/小时</span></div>
+        </div>
+      </div>
+      <div class="dependent">
+        <div id="selection"></div>
+        <div id="schedule" hidden><label for="date">开始检测时间（北京时间）</label><input type="datetime-local" id="date"></div>
+      </div>
+      <p id="promotion" hidden></p>
+      <div class="spread task-foot">
+        <p>实例已关机、有可租 GPU，且 GPU 与存储总费用不超限时开机一次。</p>
+        <button id="review" class="primary" disabled>核对开机条件</button>
+      </div>
+    </form>
+</dialog>
+<dialog id="history" aria-labelledby="historyTitle">
+  <div class="spread"><h2 id="historyTitle">开机历史</h2><button type="button" id="closeHistory" class="close" aria-label="关闭历史">×</button></div>
+  <p id="historyNote"></p>
+  <div id="historyFilter" class="switches" role="group" aria-label="按结果筛选"></div>
+  <div id="historyRows"></div>
+  <div class="spread pages" id="pages"><button id="prevHistory">上一页</button><small id="pageNumber" aria-live="polite"></small><button id="nextHistory">下一页</button></div>
+</dialog>
 <dialog id="editor" aria-labelledby="editorTitle">
 <form id="editForm" novalidate>
 <div class="spread"><h2 id="editorTitle"></h2><button type="button" id="closeEdit" class="close" aria-label="关闭">×</button></div>

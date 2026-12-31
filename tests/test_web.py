@@ -95,7 +95,7 @@ class Login(unittest.TestCase):
         return dict(challenge=r.json['challenge'], code=code)
 
     def test_guards(self):
-        for action in ['token','arm','cancel','control','status','instance']:
+        for action in ['token','arm','cancel','control','status','instance','history']:
             self.assertEqual(self.post(action).status_code, 401)
         web.local_action.assert_not_called()
         self.assertEqual(self.post('code',email='unknown@example.test').status_code, 200)
@@ -218,3 +218,25 @@ class Actions(unittest.TestCase):
         self.assertRaises(ops.Refused,ops.execute,data)
         self.assertTrue(ops.load_state(sm.GRANT)['pending_request'])
         ops.control.assert_called_with('start',sm.SERVICE)
+
+
+@unittest.skipIf(web is None, 'Install requirements-web.txt for HTTP tests')
+class StartHistory(unittest.TestCase):
+    def test_history_limits_fields_and_omits_live_or_pending_grant(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sm, 'GRANT', Path(tmp)/'active.json'):
+            folder = Path(tmp)/'authorization-history'
+            sample = dict(authorization_id='first', instance_id='Idemo', machine_id='Mdemo',
+                          gpu_model='DEMO-24G', recorded_at='2026-01-01T00:00:00+08:00',
+                          phase='succeeded', private_note='omitted')
+            ops.save_state(folder / 'first.json', sample)
+            ops.save_state(folder / 'second.json', dict(sample, authorization_id='second',
+                phase='external_start', armed_at='2026-01-02T00:00:00+08:00'))
+            (folder / 'broken.json').write_text('{')
+            ops.save_state(sm.GRANT, sample)
+            data = web.start_history()
+            self.assertEqual(data['skipped'], 1)
+            self.assertEqual([r['outcome'] for r in data['entries']], ['external', 'success'])
+            self.assertNotIn('omitted', str(data))
+            for extra in [dict(automatic_executor_enabled=True), dict(pending_request=True)]:
+                ops.save_state(sm.GRANT, dict(sample, **extra))
+                self.assertEqual(len(web.start_history()['entries']), 1)

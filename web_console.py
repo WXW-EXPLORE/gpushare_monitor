@@ -173,6 +173,39 @@ def login():
     return response
 
 
+def start_history():
+    """Return only finished local authorizations. Never fetch or alter platform data."""
+    folder = sm.GRANT.parent / 'authorization-history'
+    entries = {}
+    skipped = 0
+    for path in [*sorted(folder.glob('*.json')), sm.GRANT]:
+        try:
+            if path.is_symlink():
+                continue
+            record = load_state(path)
+            if not record:
+                continue
+            key = record.get('authorization_id') or path.name
+            phase = record.get('phase')
+            if path == sm.GRANT and (ops.active(record) or ops.uncertain(record)):
+                entries.pop(key, None)
+                continue
+            recorded = record.get('armed_at') or record['recorded_at']
+            order = sm.timestamp(recorded).timestamp()
+            outcome = {'succeeded': 'success', 'external_start': 'external',
+                       'cancelled': 'cancelled'}.get(phase, 'ended')
+            entries[key] = (order, dict(
+                instance=record['instance_id'], machine=record['machine_id'],
+                label=registry.gpu_label(record), outcome=outcome, recorded=recorded,
+                when=record.get('not_before'), price=record.get('max_total_hourly_price_cny'),
+                confirmed=record.get('confirmed_running_at') if outcome in ('success','external') else None,
+                attempts=record.get('start_attempts_used', 0)))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, sm.SafetyError):
+            skipped += 1
+    return dict(entries=[entry for _, entry in sorted(entries.values(), key=lambda item: item[0],
+                                                        reverse=True)], skipped=skipped)
+
+
 def snapshot():
     cfg = load_state(ops.CONFIG)
     state, grant = load_state(ops.STATE), load_state(sm.GRANT)
@@ -208,7 +241,8 @@ def snapshot():
                             checked=history.get('last_check'), verified=row.get('checked_at'),
                             version=ops.version(grant, machine) if machine else '',
                             free=history.get('free_gpus') if status in ('available','unavailable') else None))
-    task = registry.find(cfg, grant.get('instance_id'))
+    live = running or blocked
+    task = registry.find(cfg, grant.get('instance_id')) if live else None
     return dict(records=records, revision=registry.revision(cfg),
                 taskId=grant.get('instance_id') if task and matched else None,
                 version=ops.version(grant, registry.binding(task)) if task and matched else '',
@@ -218,10 +252,13 @@ def snapshot():
                 checked=state.get('last_check'), errors=state.get('errors', 0),
                 authFailed=state.get('last_status') == 'auth_failed' or (running and phase == 'waiting_auth'),
                 worker=worker, active=running, blocked=blocked, matched=matched,
-                phase=sm.PHASES.get(phase, '尚无任务' if not grant else '状态未知'),
-                when=grant.get('not_before'), price=grant.get('max_total_hourly_price_cny', '3'),
-                bound=grant.get('last_hourly_upper_bound_cny'), attempts=grant.get('start_attempts_used', 0),
-                last=grant.get('last_check'), readErrors=grant.get('read_errors', 0),
+                phase=sm.PHASES.get(phase, '状态未知') if live else None,
+                when=grant.get('not_before') if live else None,
+                price=grant.get('max_total_hourly_price_cny') if live else None,
+                bound=grant.get('last_hourly_upper_bound_cny') if live else None,
+                attempts=grant.get('start_attempts_used', 0) if live else 0,
+                last=grant.get('last_check') if live else None,
+                readErrors=grant.get('read_errors', 0) if live else 0,
                 sequence=grant.get('authorization_sequence', 0))
 
 
@@ -250,6 +287,8 @@ def api(op):
         response = jsonify(ok=True)
         response.delete_cookie(COOKIE, path=BASE, secure=True, httponly=True, samesite='Strict')
         return response
+    if op == 'history':
+        return jsonify(start_history())
     if op == 'status':
         return jsonify(snapshot())
     if op == 'control':

@@ -18,7 +18,13 @@ function signOut(){
   session = null;
   $('dialog').close();
   $('editor').close();
+  $('history').close();
+  $('launch').close();
+  $('tokenDialog').close();
+  $('refresh').hidden=true;
   $('editForm').reset();
+  $('plan').reset();
+  setList(false);
   replies.clear();
   for(const id of ['queueList','savedList','choice','choiceText','selection','taskTarget','details','editSummary']) put(id,'');
   $('dashboard').hidden = true;
@@ -44,12 +50,12 @@ async function api(op, data = {}) {
 }
 async function run(button, work, error = notice) {
   if(busy) return;
-  const previous = button.textContent;
+  const previous = Array.from(button.childNodes);
   busy = button.disabled = true;
   button.textContent = '处理中…';
   try { await work(); }
   catch(e) { error(e.message); }
-  finally { busy = button.disabled = false; button.textContent = previous; }
+  finally { busy = button.disabled = false; button.replaceChildren(...previous); }
 }
 function loginNote(text, failed=true) {
   $('loginNote').classList.toggle('error',failed);
@@ -99,7 +105,7 @@ function badge(id,text,warn) {
   put(id,text);
   $(id).classList.toggle('warn',warn);
 }
-let editing=null, preferred='', serial=0;
+let editing=null, serial=0;
 function node(tag,cls,text){
   const n=document.createElement(tag);
   n.className=cls;
@@ -123,22 +129,24 @@ function makeRecord(r,index){
   heading.append(name,node('span','signal',r.valid?'已核验':'核验失败'));
   record.append(heading);
   const ids=node('dl','identifiers');
-  for(const [key,label] of [['machine','机器 ID'],['instance','实例 ID']]){
+  for(const [key,label] of [['instance','实例 ID'],['machine','机器 ID']]){
     const value=node('dd','identifier',r[key]||'待识别');
     if(!index)value.id=key;
     ids.append(node('dt','',label),value);
   }
   record.append(ids);
-  if(r.issue) record.append(node('p','issue',r.issue));
+  if(r.issue) record.append(node('p','issue stock-info',r.issue));
   else if(r.queued){
-    const line=node('div','spread');
-    const stock=(current.paused?'暂停前 · ':'')+r.stock+(r.free==null?'':' · '+r.free+' 张空闲');
+    const line=node('div','stock-info');
+    const summary=r.issue?'绑定异常':r.free>0?r.free+' 张空闲':r.stock;
+    const historical=current.paused || current.monitor!=='active' || stale(r.checked);
+    const stock=(historical && r.checked?'历史结果 · ':'')+summary;
     const stockNode=node('span','stockLine',stock);
     if(!index)stockNode.id='stock';
-    line.append(stockNode,node('small','',r.checked?stamp(r.checked):'尚未轮询'));
+    line.append(stockNode,node('small','',r.checked?'查询于 '+stamp(r.checked):'尚未查询'));
     record.append(line);
     if(r.errors)record.append(node('small','issue','连续读取异常 '+r.errors+' 次'));
-  }else record.append(node('small','',r.verified?'上次核验 '+stamp(r.verified):'已保存，未监控'));
+  }else record.append(node('small','stock-info',r.verified?'上次核验 '+stamp(r.verified):'已保存，未监控'));
   const actions=node('div','row actions');
   const reply=node('p','reply',replies.get(r.instance)||'');
   if(!index)reply.id='cloud';
@@ -162,40 +170,66 @@ function makeRecord(r,index){
   return record;
 }
 const replies=new Map();
+function resetTerms(){
+  $('timing').value='';
+  $('cost').value='';
+  $('date').value='';
+  $('date').required=false;
+  $('schedule').hidden=true;
+}
+function updateReview(){
+  $('review').disabled=!$('choice').value || !$('timing').value ||
+    !$('cost').value || !$('cost').validity.valid ||
+    ($('timing').value==='later' && !$('date').value);
+}
 function changeSelection(){
   const r=recordById($('choice').value);
-  put('choiceText',r ? $('choice').selectedOptions[0].textContent : '暂无可选实例');
+  put('choiceText',r ? $('choice').selectedOptions[0].textContent :
+    $('choice').disabled?'暂无可选实例':'请选择实例');
+  $('choiceText').classList.toggle('placeholder',!r);
   $('selection').replaceChildren();
-  $('review').disabled=!r || !r.valid || r.count!==1;
   if(r){
-    $('selection').append(chip(r),node('span','id',r.instance),
-      node('span','id','机器 '+r.machine));
+    if(r.alias) $('selection').append(node('span','id','实例 ID  '+r.instance));
+    $('selection').append(node('span','id','机器 ID  '+r.machine));
   }
-  put('promotion',!r?'请先添加并核验实例。':r.count!==1?'当前仅支持单卡实例自动开机。':
-    !r.queued?'授权后，此实例将自动加入检测队列。取消开机授权仍会保留库存监控。':'');
+  const note=r && !r.queued?'确认授权后，该实例将自动加入检测队列。取消授权后仍会继续监控库存。':
+    $('choice').disabled?'请先添加并核验单卡实例。':'';
+  $('promotion').hidden=!note;
+  put('promotion',note);
+  updateReview();
 }
-$('choice').onchange=changeSelection;
-function renderQueues(s){
-  const old=preferred || $('choice').value;
-  preferred='';
+$('choice').onchange=()=>{resetTerms();changeSelection();};
+$('cost').oninput=$('date').oninput=updateReview;
+function setList(saved){
+  $('queueTab').setAttribute('aria-pressed',String(!saved));
+  $('savedTab').setAttribute('aria-pressed',String(saved));
+  $('queueList').hidden=$('mail').hidden=saved;
+  $('savedList').hidden=$('addSaved').hidden=!saved;
+}
+$('queueTab').onclick=()=>setList(false);
+$('savedTab').onclick=()=>setList(true);
+function renderQueues(s,keep){
+  const old=keep?$('choice').value:'';
   const list=$('queueList'), saved=$('savedList'), choice=$('choice');
   for(const elem of [list,saved,choice])elem.replaceChildren();
+  choice.add(new Option('请选择实例','',true,true));
   const choices=[];
   s.records.forEach((r,i)=>{
     (r.queued?list:saved).append(makeRecord(r,i));
     const option=new Option((r.queued?'[监控中] ':'[未监控] ')+(r.alias||r.instance)+' · '+r.label+
-      (r.issue?' · 需修正':''),r.instance);
+      (r.issue?' · 需修正':r.count!==1?' · 仅支持单卡':''),r.instance);
     option.disabled=!r.valid || r.count!==1;
     if(!option.disabled)choices.push(r.instance);
     choice.add(option);
   });
   choice.disabled=!choices.length;
-  choice.value=choices.includes(old)?old:(choices[0]||'');
+  choice.value=choices.includes(old)?old:'';
+  if(!keep || old!==choice.value)resetTerms();
   changeSelection();
   put('queueCount',list.childElementCount);
   put('savedCount',saved.childElementCount);
-  if(!list.children.length)list.append(node('div','empty','检测队列为空。添加实例或从下方加入队列后开始监控。'));
-  if(!saved.children.length)saved.append(node('div','empty','暂无未监控实例。移出队列的实例会保存在这里。'));
+  if(!list.children.length)list.append(node('div','empty','队列为空。添加实例，或从「未监控」中加入队列。'));
+  if(!saved.children.length)saved.append(node('div','empty','移出检测队列的实例会保留在这里。'));
 }
 function feedback(type,message){
   $('feedback').className=type;
@@ -217,7 +251,7 @@ function openEditor(r=null,mode='edit'){
   $('inQueue').checked=queued;
   $('inQueue').disabled=mode==='start';
   put('editSummary',del?'实例 ID  '+r.instance+'\n机器 ID  '+(r.machine||'待识别')+'\n仅删除本地记录，不操作云端实例或数据。':
-    mode==='start'?'核验成功后加入队列并选中，仍需单独确认开机。':'每个实例仅保留一条绑定，同一机器可绑定多个实例。');
+    mode==='start'?'保存后加入检测队列。请回到开机区手动选择实例并确认授权。':'每个实例仅保留一条绑定，同一机器可绑定多个实例。');
   put('saveEdit',del?'保存删除':'保存并核验');
   $('saveEdit').className=del?'danger':'primary';
   changed();
@@ -243,30 +277,49 @@ $('editForm').onsubmit=e=>{
     try{
       const result=await api(del?'delete':'save',data);
       replies.delete(data.previous);
-      if(mode==='start')preferred=data.instance;
+
       $('editor').close();
       await refresh();
       const row=recordById(data.instance);
       notice(result.message);
-      if(row?.issue) $('savedList').scrollIntoView({block:'nearest'});
-      else if(mode==='start') $('choice').focus();
+      if(row)setList(!row.queued);
+      if(row?.issue){
+        $('launch').close();
+        $('savedList').scrollIntoView({block:'nearest'});
+      }else if(mode==='start'){
+        clearPlan();
+        put('promotion','已加入检测队列，请选择要开机的实例。');
+        $('promotion').hidden=false;
+        $('choice').focus();
+      }
     }finally{$('editFields').inert=false;}
   },msg=>{
     if($('editor').open)feedback('bad','❗ '+msg);
     else notice(msg);
   });
 };
+function stale(checked){
+  return !checked || Date.now()-Date.parse(checked)>180000;
+}
 function display(s) {
-  if(!current || s.sequence!==current.sequence) $('cost').value=s.price;
+  const wasLive=current?.active||current?.blocked;
+  const previous=recordById($('choice').value);
+  const selected=s.records.find(r=>r.instance===previous?.instance);
+  const keep=current && !wasLive && s.sequence===current.sequence &&
+    (!previous || (selected && selected.machine===previous.machine && selected.model===previous.model));
+  $('refresh').hidden=false;
   current=s;
   $('login').hidden = true;
   $('dashboard').hidden = $('logout').hidden = false;
   const alerts = [];
-  const count=s.records.filter(r=>r.queued).length;
-  if(s.authFailed) alerts.push('检测到认证失败，请更新 Token。');
+  const queue=s.records.filter(r=>r.queued);
+  const count=queue.length;
+  const expired=count && s.checked && stale(s.checked);
+  if(s.authFailed)alerts.push('GPUShare 认证失败，请点击「更新 Token」。');
+
   if(s.monitor!=='active') alerts.push('库存监控服务未运行。');
   if(s.paused) alerts.push('监控暂停中，库存为历史结果。恢复后才会继续检查开机条件。');
-  if(count && !s.paused && s.checked && Date.now()-Date.parse(s.checked)>180000)
+  if(expired && !s.paused)
     alerts.push('最近一次库存查询已超过 3 分钟，结果可能过期。');
   if(s.active && s.worker!=='active') alerts.push('授权仍有效，但开机服务未运行。');
   if(s.active && s.last && Date.now()-Date.parse(s.last)>180000)
@@ -275,23 +328,47 @@ function display(s) {
   if(s.blocked) alerts.push('平台结果尚未确认，禁止重复开机或取消。');
   $('warning').hidden=!alerts.length;
   put('warning',alerts.join(' '));
-  badge('monitor',s.monitor!=='active'?'未运行':s.paused?'已暂停':!count?'待添加':'运行中',s.paused||s.monitor!=='active');
-  badge('worker',s.blocked?'待确认':s.active?(s.worker==='active'?'已授权':'服务未运行'):'无有效授权',s.blocked||s.worker==='failed');
-  put('heartbeat',count?'最近轮询 '+stamp(s.checked):'邮件控制仍可用');
-  put('taskLabel',s.active||s.blocked?'当前任务':'上次任务');
+  const live=s.active||s.blocked;
+  const waiting=!live && s.worker!=='inactive';
+  const state=s.monitor!=='active'?'服务未运行':s.paused?'已暂停':!count?'队列为空':
+    s.authFailed?'认证失败':expired?'检测超时':!s.checked?'等待检测':queue.some(r=>r.errors)?'检测异常':'监控中';
+  badge('monitor',state,state!=='监控中');
+  put('heartbeat',!count?'请添加实例':s.checked?'上次检测 '+stamp(s.checked):'等待首次检测');
+  put('instancesTotal',count+' 个');
+  const hosts=new Map();
+  if(s.monitor==='active' && !s.paused && !expired && !s.authFailed){
+    for(const r of queue){
+      if(r.valid && !stale(r.checked) && r.free!=null)
+        hosts.set(r.machine,Math.max(hosts.get(r.machine)||0,r.free));
+    }
+  }
+  const partial=queue.some(r=>!hosts.has(r.machine));
+  const free=[...hosts.values()].reduce((sum,n)=>sum+n,0);
+  put('freeTotal',!hosts.size || (partial && !free)?'—':(partial?'≥ ':'')+free+' 张');
+  const taskStatus=s.blocked?'等待确认':s.active?'已授权':waiting?'服务未就绪':'暂无任务';
+  put('taskState',taskStatus);
+  $('liveSummary').hidden=!live;
+  put('liveSummary',live?'自动开机 · '+s.phase+'　查看任务详情 →':'');
+  $('worker').hidden=!live;
+  badge('worker',taskStatus,s.blocked);
+  $('liveTask').hidden=!live;
+  $('finishing').hidden=!waiting;
+  put('finishing',s.worker==='failed'?'开机服务异常，暂时不能创建任务。':'服务正在结束上一项任务，完成后可新建授权。');
   const task=recordById(s.taskId);
-  put('taskTarget',task?task.instance+' · '+task.label:s.when?'原绑定已移除或变更':'');
-  put('phase',s.phase);
-  for(const k of ['when','last']) put(k,stamp(s[k]));
-  put('price',s.when?s.price+' 元/小时':'—');
-  put('bound',s.bound==null?'—':s.bound+' 元/小时');
-  put('attempts',s.attempts+' 次 / '+s.readErrors+' 次');
+  put('taskTarget',!live?'':task?task.label+' · 实例 '+task.instance:'请核对当前实例绑定');
+  put('phase',live?s.phase:'');
+  for(const k of ['when','last']) put(k,live?stamp(s[k]):'');
+  put('price',live?s.price+' 元/小时':'');
+  put('attempts',live?s.attempts+' 次':'');
+  const info=[];
+  if(live && s.bound!=null)info.push('最近估算 '+s.bound+' 元/小时');
+  if(live && s.readErrors)info.push('连续 '+s.readErrors+' 次读取失败');
+  put('progress',info.join(' · '));
   put('mail',s.paused?'邮件恢复监控':'邮件暂停监控');
-  $('plan').hidden=s.active || s.blocked || s.worker!=='inactive';
+  $('plan').hidden=live||waiting;
   $('cancel').hidden=!s.active || s.blocked || !s.matched;
-  put('taskHint',s.active?'实例已关机、GPU 可租且总费用不超限时，才会尝试开机。成功一次后授权失效。':
-    s.worker!=='inactive'?'请等待服务完成收尾。':'一次只授权一个已有实例。总价含 GPU 和存储费用。');
-  renderQueues(s);
+  renderQueues(s,keep && !live && !waiting);
+  if(live && !wasLive)setList(false);
 }
 async function refresh(){
   const key=session, turn=++serial;
@@ -304,19 +381,45 @@ $('mail').onclick=()=>run($('mail'),async()=>{
   if(result.url.startsWith('mailto:')) location.href=result.url;
   notice('请用绑定邮箱发送预填邮件，等待监控服务邮件确认。');
 });
+function clearPlan(){
+  $('choice').value='';
+  resetTerms();
+  changeSelection();
+}
+$('startBtn').onclick=$('liveSummary').onclick=()=>{
+  if(busy || !current)return;
+  clearPlan();
+  $('launch').showModal();
+};
+$('closeLaunch').onclick=()=>{if(!busy)$('launch').close();};
+$('launch').onclose=clearPlan;
+$('tokenBtn').onclick=()=>{
+  if(busy || !current)return;
+  put('tokenNote','');
+  $('token').value='';
+  $('tokenDialog').showModal();
+  $('token').focus();
+};
+$('closeToken').onclick=()=>{if(!busy)$('tokenDialog').close();};
+$('launch').oncancel=$('tokenDialog').oncancel=e=>{if(busy)e.preventDefault();};
+$('tokenDialog').onclose=()=>{$('token').value='';};
 $('update').onsubmit=e=>{
   e.preventDefault();
   run($('update').querySelector('button'),async()=>{
     const token=$('token').value;
     $('token').value='';
+    put('tokenNote','');
     const result=await api('token',{token});
+    $('tokenDialog').close();
     notice(result.message);
     await refresh();
-  });
+  },msg=>$('tokenDialog').open?put('tokenNote',msg):notice(msg));
 };
 $('timing').onchange=()=>{
   $('date').required=$('timing').value==='later';
   $('schedule').hidden=!$('date').required;
+  if(!$('date').required)$('date').value='';
+  updateReview();
 };
 function confirmAction(action,details,data={}) {
   const arm=action==='arm';
@@ -340,6 +443,8 @@ function confirmAction(action,details,data={}) {
 $('cancel').onclick=()=>confirmAction('cancel','开始时间 '+stamp(current.when)+'，总价上限 '+current.price+' 元/小时。\n仅撤销尚未提交的任务，不关机，不影响库存监控。');
 $('plan').onsubmit=e=>{
   e.preventDefault();
+  updateReview();
+  if($('review').disabled)return;
   const when=$('timing').value==='later'?$('date').value.replace('T',' '):'now';
   const price=$('cost').value;
   confirmAction('arm',(when==='now'?'立即开始':when+' 北京时间开始')+'，总计不超过 '+price+' 元/小时（含存储）。\n仅在实例关机且有可租 GPU 时开机，可能产生费用。成功一次后授权失效。\n原临时配额不足时，允许随开机缩减到能容纳已用数据的配额。不清理数据，不修改保留期限。',{when,price});
@@ -355,6 +460,7 @@ $('confirm').onsubmit=e=>{
     try {
       const result=await api(action,{...data,confirm:$('word').value});
       $('dialog').close();
+      $('launch').close();
       notice(result.message);
     } finally {
       $('back').disabled=false;
@@ -362,10 +468,61 @@ $('confirm').onsubmit=e=>{
     }
   },msg=>$('dialog').open?put('dialogNote',msg):notice(msg));
 };
+let past=[],historyPage=0,historyType='all';
+const results={success:'自动开机成功',external:'其他方式开机',cancelled:'已取消',ended:'授权已结束'};
+function paintHistory(){
+  const rows=$('historyRows'),filters=$('historyFilter'),size=6;
+  rows.replaceChildren();
+  filters.replaceChildren();
+  const filtered=past.filter(r=>historyType==='all'||historyType===r.outcome);
+  for(const [type,label] of Object.entries({all:'全部',...results})){
+    const count=type==='all'?past.length:past.filter(r=>r.outcome===type).length;
+    if(!count)continue;
+    const tab=button(label+' '+count,'',()=>{historyType=type;historyPage=0;paintHistory();});
+    tab.setAttribute('aria-pressed',String(historyType===type));
+    filters.append(tab);
+  }
+  for(const r of filtered.slice(historyPage*size,(historyPage+1)*size)){
+    const item=node('details','history-item');
+    const head=node('summary','');
+    const who=node('div','history-target');
+    who.append(node('strong','',r.label),node('code','',r.instance));
+    head.append(node('span','result '+r.outcome,results[r.outcome]),who,
+      node('span','history-time',(r.confirmed?'确认开机 ':'授权于 ')+stamp(r.confirmed||r.recorded)));
+    const more=node('dl','history-detail');
+    for(const [key,value] of [['机器 ID',r.machine],['授权时间',stamp(r.recorded)],
+      ['计划开始检测',stamp(r.when)],['每小时费用上限',r.price==null?'未记录':r.price+' 元'],
+      ['开机请求',r.attempts+' 次']]){
+      more.append(node('dt','',key),node('dd','',value));
+    }
+    item.append(head,more);
+    rows.append(item);
+  }
+  if(!past.length)rows.append(node('p','empty','还没有已结束的开机任务。'));
+  $('pages').hidden=filtered.length<=size;
+  put('pageNumber',(historyPage+1)+' / '+Math.ceil(filtered.length/size));
+  $('prevHistory').disabled=historyPage===0;
+  $('nextHistory').disabled=(historyPage+1)*size>=filtered.length;
+  $('history').scrollTop=0;
+}
+$('prevHistory').onclick=()=>{historyPage--;paintHistory();};
+$('nextHistory').onclick=()=>{historyPage++;paintHistory();};
+$('closeHistory').onclick=()=>$('history').close();
+$('history').onclose=()=>{past=[];$('historyRows').replaceChildren();};
+$('historyBtn').onclick=()=>run($('historyBtn'),async()=>{
+  const data=await api('history');
+  past=data.entries;
+  historyType='all';
+  historyPage=0;
+  put('historyNote','按授权时间倒序排列，点击记录查看详情。费用上限仅代表授权条件。'+
+    (data.skipped?' 有 '+data.skipped+' 条记录无法读取。':''));
+  paintHistory();
+  $('history').showModal();
+});
 if(session) refresh().catch(e=>{if(!current)signOut();loginNote(e.message);});
 else signOut();
 function autoRefresh(){
-  if(session && !busy && !$('dialog').open && !$('editor').open && !document.hidden)
+  if(session && !busy && !$('dialog').open && !$('editor').open && !$('history').open && !document.hidden)
     refresh().catch(e=>notice(e.message));
 }
 setInterval(autoRefresh,30000);
